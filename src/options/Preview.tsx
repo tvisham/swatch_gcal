@@ -1,10 +1,10 @@
 /** A miniature, made-up week view showing how the background, placement, dim and blur will look. */
-import type { CSSProperties } from 'react';
+import type { Box } from '../lib/cover';
 import type { StoredImage } from '../lib/image';
 import type { Readability } from '../lib/readability';
 import type { Scheme } from '../lib/surface';
 import type { Background } from '../lib/theme';
-import { BOXES, PAGE_COLORS, VIEW, pct, regionFor } from './previewLayout';
+import { BOXES, PAGE_COLORS, VIEW, pct, previewPlan } from './previewLayout';
 
 const DAYS = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
 const DATES = [6, 7, 8, 9, 10, 11, 12];
@@ -22,6 +22,12 @@ const EVENTS = [
   { day: 5, start: 9, len: 3, color: '#33b679', title: 'Focus time' },
 ];
 
+/** Clip-path that shows only `box` of the frame. */
+const clipTo = (b: Box | null) =>
+  b
+    ? `inset(${(b.y / VIEW.h) * 100}% ${((VIEW.w - b.x - b.w) / VIEW.w) * 100}% ${((VIEW.h - b.y - b.h) / VIEW.h) * 100}% ${(b.x / VIEW.w) * 100}%)`
+    : undefined;
+
 /** CSS length scaled from preview pixels (out of 1440) to the frame's width. */
 const cq = (px: number) => `${(px / VIEW.w) * 100}cqw`;
 
@@ -29,12 +35,8 @@ type Props = { bg: Background; image: StoredImage; shown: Readability; scheme: S
 
 export function Preview({ bg, image, shown, scheme }: Props) {
   const colors = PAGE_COLORS[scheme];
-  const region = regionFor(bg.placement);
-  const clip =
-    bg.placement === 'page'
-      ? undefined
-      : `inset(${(region.y / VIEW.h) * 100}% ${((VIEW.w - region.x - region.w) / VIEW.w) * 100}% ${((VIEW.h - region.y - region.h) / VIEW.h) * 100}% ${(region.x / VIEW.w) * 100}%)`;
-  const peekSurface: CSSProperties = bg.placement === 'peek' ? { background: colors.surface } : {};
+  // Same plan as the real page: where the photo shows, and the solid plates under / over it.
+  const plan = previewPlan(bg.placement);
   const main = BOXES.main;
   const grid = BOXES.grid;
   const dayW = grid.w / 7;
@@ -47,17 +49,31 @@ export function Preview({ bg, image, shown, scheme }: Props) {
       aria-label="Preview of your calendar with this background"
       role="img"
     >
-      <div className="pv-layer" style={{ clipPath: clip }}>
-        <div
-          className="pv-image"
-          style={{
-            backgroundImage: `url("${image.dataUrl}")`,
-            backgroundPosition: `${bg.focus[0] * 100}% ${bg.focus[1] * 100}%`,
-            filter: `blur(${cq(shown.blur)})`,
-            inset: `calc(${cq(shown.blur)} * -2)`,
-          }}
-        />
-        <div className="pv-veil" style={{ background: colors.surface, opacity: shown.dim }} />
+      <div className="pv-layer">
+        {plan.plateUnder && (
+          <div
+            className="pv-plate"
+            style={{ ...pct(plan.plateUnder), background: colors.surface, borderRadius: cq(16) }}
+          />
+        )}
+        <div className="pv-photo" style={{ clipPath: clipTo(plan.photo) }}>
+          <div
+            className="pv-image"
+            style={{
+              backgroundImage: `url("${image.dataUrl}")`,
+              backgroundPosition: `${bg.focus[0] * 100}% ${bg.focus[1] * 100}%`,
+              filter: `blur(${cq(shown.blur)})`,
+              inset: `calc(${cq(shown.blur)} * -2)`,
+            }}
+          />
+          <div className="pv-veil" style={{ background: colors.surface, opacity: shown.dim }} />
+        </div>
+        {plan.plateOver && (
+          <div
+            className="pv-plate"
+            style={{ ...pct(plan.plateOver), background: colors.surface }}
+          />
+        )}
       </div>
 
       <div className="pv-header" style={pct({ x: 0, y: 0, w: VIEW.w, h: main.y })}>
@@ -81,7 +97,7 @@ export function Preview({ bg, image, shown, scheme }: Props) {
 
       <div
         className="pv-dayheader"
-        style={{ ...pct({ x: main.x, y: main.y, w: main.w, h: grid.y - main.y }), ...peekSurface }}
+        style={{ ...pct({ x: main.x, y: main.y, w: main.w, h: grid.y - main.y }) }}
       >
         {DAYS.map((d, i) => (
           <div
@@ -97,7 +113,7 @@ export function Preview({ bg, image, shown, scheme }: Props) {
 
       <div
         className="pv-timecol"
-        style={{ ...pct({ x: main.x, y: grid.y, w: grid.x - main.x, h: grid.h }), ...peekSurface }}
+        style={{ ...pct({ x: main.x, y: grid.y, w: grid.x - main.x, h: grid.h }) }}
       >
         {Array.from({ length: HOURS }, (_, h) => (
           <span key={h} className="pv-muted" style={{ top: cq(h * hourH) }}>

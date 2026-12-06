@@ -35,6 +35,21 @@ describe('regionStats', () => {
     expect(regionStats(half, { x: 0, y: 0, w: 0.5, h: 1 }).mean).toBeCloseTo(0, 3);
     expect(regionStats(half, { x: 0.5, y: 0, w: 0.5, h: 1 }).mean).toBeCloseTo(1, 3);
   });
+  it('skips the excluded area (Frame measures around the time grid, not inside it)', () => {
+    // Dark frame around a bright centre.
+    const framed = grid(20, 20, (x, y) => (x >= 5 && x < 15 && y >= 5 && y < 15 ? 1 : 0));
+    const centre = { x: 0.25, y: 0.25, w: 0.5, h: 0.5 };
+    expect(regionStats(framed, WHOLE, centre).mean).toBeCloseTo(0, 3);
+    expect(regionStats(framed, centre).mean).toBeCloseTo(1, 3);
+  });
+  it('does not measure hidden pixels if the exclusion covers the whole visible region', () => {
+    expect(regionStats(flat(0.3), WHOLE, WHOLE)).toEqual({
+      mean: 0.5,
+      p10: 0.5,
+      p90: 0.5,
+      std: 0,
+    });
+  });
   it('falls back to the whole image for an empty region', () => {
     expect(regionStats(flat(0.3), { x: 0.5, y: 0.5, w: 0, h: 0 }).mean).toBeCloseTo(0.3, 2);
   });

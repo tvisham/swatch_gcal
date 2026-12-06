@@ -274,6 +274,14 @@ button.danger {
 .pv-layer {
   inset: 0;
 }
+.pv-photo {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.pv-plate {
+  position: absolute;
+}
 .pv-image {
   position: absolute;
   background-size: cover;
@@ -359,4 +367,71 @@ button.danger {
   color: #fff;
   overflow: hidden;
   font-size: 0.8cqw;
+}
+
+/* ---- Colors ---- */
+.palette-card {
+  margin-top: 20px;
+}
+.palette-card.is-dragging {
+  border-color: var(--accent);
+  background: #f1f5f2;
+}
+.palette-card .card-head {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.palette-body {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+}
+.palette-thumb {
+  width: 120px;
+  max-height: 120px;
+  object-fit: cover;
+  border-radius: 10px;
+  flex: none;
+}
+.swatches {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.swatches li {
+  display: grid;
+  gap: 6px;
+}
+.swatch {
+  height: 72px;
+  border-radius: 10px;
+  border: 1px solid rgb(0 0 0 / 0.08);
+  font:
+    600 12px/1 ui-monospace,
+    monospace;
+  letter-spacing: 0.02em;
+  display: flex;
+  align-items: flex-end;
+  padding: 8px;
+}
+.swatch:hover:not(:disabled) {
+  border-color: rgb(0 0 0 / 0.25);
+}
+.share {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.share i {
+  display: block;
+  height: 4px;
+  border-radius: 2px;
+  max-width: 70%;
 }

@@ -39,8 +39,11 @@ export const READABILITY = {
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
-/** Brightness statistics for the part of the luminance grid inside `rect` (fractions). */
-export function regionStats(grid: LumGrid, rect: NormRect): RegionStats {
+/**
+ * Brightness statistics for the part of the luminance grid inside `rect` and outside `exclude`
+ * (both as fractions). Frame placement uses `exclude` to skip the time grid, where the photo is hidden.
+ */
+export function regionStats(grid: LumGrid, rect: NormRect, exclude?: NormRect | null): RegionStats {
   const { width: W, height: H, data } = grid;
   let x0 = clamp(Math.floor(rect.x * W), 0, W);
   let y0 = clamp(Math.floor(rect.y * H), 0, H);
@@ -52,8 +55,17 @@ export function regionStats(grid: LumGrid, rect: NormRect): RegionStats {
   let n = 0;
   let sum = 0;
   let sumSq = 0;
+  const excluded = (x: number, y: number) => {
+    if (!exclude) return false;
+    const u = (x + 0.5) / W;
+    const w = (y + 0.5) / H;
+    return (
+      u >= exclude.x && u < exclude.x + exclude.w && w >= exclude.y && w < exclude.y + exclude.h
+    );
+  };
   for (let y = y0; y < y1; y++) {
     for (let x = x0; x < x1; x++) {
+      if (excluded(x, y)) continue;
       const v = linearToSrgb(clamp(data[y * W + x], 0, 1));
       hist[Math.round(v * 255)]++;
       sum += v;

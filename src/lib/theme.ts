@@ -1,7 +1,7 @@
 /** The Theme type, its defaults, and `normalizeTheme` which turns untrusted stored data into a valid Theme. */
 import type { Focus } from './cover';
 
-export const PLACEMENTS = ['grid', 'page', 'peek'] as const;
+export const PLACEMENTS = ['grid', 'page', 'peek', 'frame'] as const;
 export const HARMONY_MODES = ['match', 'analogous', 'complementary', 'triadic'] as const;
 export const MOODS = ['vivid', 'muted', 'pastel', 'dark'] as const;
 export const EVENT_STYLES = [

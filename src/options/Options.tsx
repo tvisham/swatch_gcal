@@ -1,7 +1,14 @@
-/** The theme editor page. Phase 1: upload a background photo, place it, and tune readability. */
+/** The theme editor page: background photo (place it, tune readability) and colors picked from a picture. */
 import { useEffect, useRef, useState, type DragEvent } from 'react';
 import type { Focus } from '../lib/cover';
-import { lumGridFromDataUrl, shrinkImageFile, type StoredImage } from '../lib/image';
+import { extractColors } from '../lib/extract';
+import {
+  EXTRACT_SIDE,
+  lumGridFromDataUrl,
+  pixelsFromImage,
+  shrinkImageFile,
+  type StoredImage,
+} from '../lib/image';
 import type { LumGrid, Readability } from '../lib/readability';
 import {
   getActiveTheme,
@@ -22,15 +29,21 @@ import {
   type Theme,
 } from '../lib/theme';
 import { FocusPicker } from './FocusPicker';
+import { PaletteCard, type Extraction } from './PaletteCard';
 import { Preview } from './Preview';
 import { estimateReadability } from './previewLayout';
 
 const SAVE_DELAY_MS = 300;
 
 const PLACEMENT_OPTIONS: { value: Placement; label: string; hint: string }[] = [
-  { value: 'grid', label: 'Behind the grid', hint: 'The calendar area only' },
-  { value: 'page', label: 'Whole page', hint: 'Behind the sidebar and header too' },
+  {
+    value: 'grid',
+    label: 'Calendar area',
+    hint: 'Headers, time labels and grid. Top bar and sidebar stay solid',
+  },
+  { value: 'page', label: 'Whole page', hint: 'Everywhere, including the top bar and sidebar' },
   { value: 'peek', label: 'Peek', hint: 'Only in the empty time slots' },
+  { value: 'frame', label: 'Frame', hint: 'Everywhere except the time slots, which stay solid' },
 ];
 
 type Photo = { key: string; image: StoredImage; lum: LumGrid };
@@ -54,6 +67,8 @@ export function Options() {
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
   const [dragging, setDragging] = useState(false);
+  const [extraction, setExtraction] = useState<Extraction | null>(null);
+  const [extracting, setExtracting] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   /** Set when the user edits; the save effect only writes edited themes. */
   const dirty = useRef(false);
@@ -94,6 +109,14 @@ export function Options() {
     }, SAVE_DELAY_MS);
     return () => clearTimeout(id);
   }, [theme]);
+
+  // Free the thumbnail of a separate color picture once it is replaced.
+  const thumb = extraction?.thumb;
+  useEffect(() => {
+    return () => {
+      if (thumb) URL.revokeObjectURL(thumb);
+    };
+  }, [thumb]);
 
   // Don't lose an edit made just before the tab closes.
   useEffect(() => {
@@ -158,6 +181,34 @@ export function Options() {
     }
   };
 
+  /** Picks the main colors of a picture and saves them as the palette. */
+  const extractPalette = async (source: string | Blob, label: string) => {
+    if (!theme) return;
+    setExtracting(true);
+    setError('');
+    try {
+      const t0 = performance.now();
+      const { data } = await pixelsFromImage(source, EXTRACT_SIDE);
+      const swatches = extractColors(data);
+      const ms = Math.round(performance.now() - t0);
+      if (swatches.length === 0) throw new Error('No colors found. Is the picture see-through?');
+      const hexes = swatches.map((s) => s.hex);
+      console.info('[Swatch] palette from', label, 'in', ms, 'ms', hexes);
+      await saveNow({ ...theme, palette: hexes });
+      setExtraction({
+        hexes,
+        shares: swatches.map((s) => s.share),
+        source: label,
+        thumb: typeof source === 'string' ? null : URL.createObjectURL(source),
+        ms,
+      });
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setExtracting(false);
+    }
+  };
+
   const onDrop = (e: DragEvent) => {
     e.preventDefault();
     setDragging(false);
@@ -195,7 +246,7 @@ export function Options() {
     <main className="page">
       <header className="page-head">
         <h1>Swatch</h1>
-        <p className="muted">Background</p>
+        <p className="muted">Theme editor</p>
         <span className="status" role="status">
           {status}
         </span>
@@ -239,6 +290,17 @@ export function Options() {
           onDrop={onDrop}
         />
       )}
+
+      <PaletteCard
+        palette={theme.palette}
+        extraction={extraction}
+        hasBackground={hasPhoto}
+        busy={extracting}
+        onUseBackground={() => {
+          if (photo) void extractPalette(photo.image.dataUrl, 'your background');
+        }}
+        onUsePicture={(file) => void extractPalette(file, file.name || 'your picture')}
+      />
     </main>
   );
 }

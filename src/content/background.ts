@@ -2,31 +2,47 @@
  * Paints the background photo behind Google Calendar.
  *
  * How it works:
- * - A fixed layer (photo + a veil in the page's own surface color) sits at z-index -1, under the page.
- * - Plain page surfaces (white / near-black panels) inside the themed area are marked
- *   `data-swatch-clear` and made transparent; colored things (events, today marker, selections,
- *   lines, pop-ups) are left alone. The containers between <html> and that area are cleared too.
- * - "grid" and "peek" clip the layer to the main area or the time grid; "page" shows it everywhere.
+ * - A fixed layer sits at z-index -1, under the page. It holds the photo (with a veil in the
+ *   page's own surface color) and up to two solid "plates" in that same color.
+ * - Plain page surfaces (white / near-black panels) are marked `data-swatch-clear` and made
+ *   transparent; colored things (events, today marker, selections, lines, buttons, pop-ups) are
+ *   left alone. The containers between <html> and the cleared area are cleared too.
+ * - `planPlacement` (src/lib/placement.ts) decides, per placement, which area is cleared, where
+ *   the photo shows, and where the plates go:
+ *     Grid  - clear the calendar area, photo clipped to it.
+ *     Page  - clear the whole page, photo everywhere.
+ *     Peek  - clear the calendar area, plate under it, photo clipped to the time grid.
+ *     Frame - clear the whole page, photo everywhere, plate over the time grid.
  * - A MutationObserver keeps up as Google redraws.
+ * - Debug mode (localStorage 'swatch:debug' = '1' on calendar.google.com, then reload) outlines
+ *   what was found and logs a summary.
  */
 import css from './styles/background.css?inline';
 import { NEVER_CLEAR, SELECTORS } from './selectors';
 import { WHITE, parseCssColor, relativeLuminance, type RGB } from '../lib/color';
 import { coverBox, regionInImage, type Box } from '../lib/cover';
 import type { StoredImage } from '../lib/image';
+import {
+  intersectBox,
+  planPlacement,
+  unionBoxes,
+  visibleTimeGrid,
+  type PlacementPlan,
+} from '../lib/placement';
 import { autoReadability, regionStats, type LumGrid, type Readability } from '../lib/readability';
 import type { AutoReadout } from '../lib/storage';
 import { isSurfaceColor, schemeOf, type Scheme } from '../lib/surface';
-import type { Background } from '../lib/theme';
+import type { Background, Placement } from '../lib/theme';
 
 const ROOT_ATTR = 'data-swatch-bg';
 const CLEAR_ATTR = 'data-swatch-clear';
 /** A page surface we made transparent. */
 const CLEAR_SURFACE = 's';
-/** A container above the themed area (or the area itself), always transparent. */
+/** A container above the cleared area (or the area itself), always transparent. */
 const CLEAR_ANCESTOR = 'a';
 const LAYER_ID = 'swatch-bg-layer';
 const STYLE_ID = 'swatch-bg-style';
+const DEBUG_ID = 'swatch-debug';
 const CSS_VARS = ['--swatch-dim', '--swatch-blur', '--swatch-surface', '--swatch-frame'];
 /** Elements thinner than this are lines and dividers, not panels. */
 const MIN_PANEL_SIZE = 3;
@@ -42,6 +58,7 @@ function setStyle(el: HTMLElement, prop: string, value: string): void {
 }
 
 const cssRgb = ({ r, g, b }: RGB) => `rgb(${r} ${g} ${b})`;
+const px = (v: number) => `${Math.round(v)}px`;
 
 function firstOpaqueBackground(start: Element | null): RGB | null {
   for (let el = start; el; el = el.parentElement) {
@@ -56,30 +73,91 @@ function boxOf(el: Element): Box {
   return { x: r.left, y: r.top, w: r.width, h: r.height };
 }
 
-function unionBox(els: Iterable<Element>): Box | null {
-  let x0 = Infinity;
-  let y0 = Infinity;
-  let x1 = -Infinity;
-  let y1 = -Infinity;
-  for (const el of els) {
-    const r = el.getBoundingClientRect();
-    if (r.width === 0 || r.height === 0) continue;
-    x0 = Math.min(x0, r.left);
-    y0 = Math.min(y0, r.top);
-    x1 = Math.max(x1, r.right);
-    y1 = Math.max(y1, r.bottom);
+/**
+ * The time grid's scrolling area: the biggest element in the calendar area that scrolls up and
+ * down. Found by structure rather than a selector, because the day headers and all-day row sit
+ * outside it and stay put while it scrolls. Month view has none.
+ */
+function findScroller(main: Element): HTMLElement | null {
+  let best: HTMLElement | null = null;
+  let bestArea = 0;
+  for (const el of main.querySelectorAll('*')) {
+    if (!(el instanceof HTMLElement)) continue;
+    if (el.scrollHeight - el.clientHeight <= 1) continue;
+    const overflow = getComputedStyle(el).overflowY;
+    if (overflow !== 'auto' && overflow !== 'scroll') continue;
+    if (el.closest(NEVER_CLEAR)) continue;
+    const area = el.clientWidth * el.clientHeight;
+    if (area > bestArea) {
+      best = el;
+      bestArea = area;
+    }
   }
-  return x0 < x1 ? { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } : null;
+  return best;
 }
+
+/**
+ * The area the fixed layer covers. Uses clientWidth/Height, not innerWidth/Height, because a
+ * fixed element with inset 0 stops at the page scrollbar.
+ */
+function viewportBox(): Box {
+  const { clientWidth, clientHeight } = document.documentElement;
+  return { x: 0, y: 0, w: clientWidth, h: clientHeight };
+}
+
+/** Clip-path that shows only `box` of a viewport-sized element. */
+function insetClip(box: Box | null): string {
+  if (!box) return '';
+  const { w: vw, h: vh } = viewportBox();
+  return `inset(${px(box.y)} ${px(vw - box.x - box.w)} ${px(vh - box.y - box.h)} ${px(box.x)})`;
+}
+
+function placeBox(el: HTMLElement, box: Box | null, radius = ''): void {
+  el.hidden = !box;
+  if (!box) return;
+  setStyle(el, 'left', px(box.x));
+  setStyle(el, 'top', px(box.y));
+  setStyle(el, 'width', px(box.w));
+  setStyle(el, 'height', px(box.h));
+  setStyle(el, 'border-radius', radius);
+}
+
+const describe = (el: Element | null) => {
+  if (!el) return 'not found';
+  const role = el.getAttribute('role');
+  const r = el.getBoundingClientRect();
+  return `<${el.tagName.toLowerCase()}${role ? ` role="${role}"` : ''}> ${Math.round(r.width)}×${Math.round(r.height)}`;
+};
+
+function debugEnabled(): boolean {
+  try {
+    return localStorage.getItem('swatch:debug') === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Where the cleared area is: the calendar area, or the whole page. */
+const clearsPage = (p: Placement) => p === 'page' || p === 'frame';
 
 export class BackgroundPainter {
   private input: PaintInput | null = null;
+  /** The calendar area. */
+  private main: Element | null = null;
+  /** Where surfaces are cleared: the calendar area, or <body>. */
   private scope: Element | null = null;
+  /** The time grid's scrolling area, cached between batches. */
+  private scroller: HTMLElement | null = null;
+  private mainRadius = '';
   private surface: RGB = WHITE;
   private scheme: Scheme = 'light';
   private style: HTMLStyleElement | null = null;
   private layer: HTMLDivElement | null = null;
+  private photoEl: HTMLDivElement | null = null;
   private imageEl: HTMLDivElement | null = null;
+  private plateUnder: HTMLDivElement | null = null;
+  private plateOver: HTMLDivElement | null = null;
+  private debugEl: HTMLDivElement | null = null;
   private shownImageKey: string | null = null;
   private observer: MutationObserver | null = null;
   private resizeObserver: ResizeObserver | null = null;
@@ -89,6 +167,8 @@ export class BackgroundPainter {
   private resetTimer = 0;
   private lastAuto = '';
   private warnedNoScope = false;
+  private warnedNoTimeGrid = false;
+  private readonly debug = debugEnabled();
 
   /**
    * @param onAuto called when auto readability picks new values.
@@ -109,8 +189,10 @@ export class BackgroundPainter {
     this.input = input;
     if (!prev) this.mount();
     this.updateImage();
-    if (!prev || prev.bg.placement !== input.bg.placement) this.resetScope();
-    else this.updateLayout();
+    if (!prev || prev.bg.placement !== input.bg.placement) {
+      this.warnedNoTimeGrid = false;
+      this.resetScope();
+    } else this.updateLayout();
   }
 
   /**
@@ -123,15 +205,15 @@ export class BackgroundPainter {
     this.html.removeAttribute(ROOT_ATTR);
     for (const v of CSS_VARS) this.html.style.removeProperty(v);
     if (this.html.getAttribute('style') === '') this.html.removeAttribute('style');
-    document.getElementById(LAYER_ID)?.remove();
-    document.getElementById(STYLE_ID)?.remove();
-    this.layer = this.imageEl = this.style = null;
+    for (const id of [LAYER_ID, STYLE_ID, DEBUG_ID]) document.getElementById(id)?.remove();
+    this.layer = this.photoEl = this.imageEl = this.plateUnder = this.plateOver = null;
+    this.style = this.debugEl = null;
   }
 
   /** Stops watching the page but leaves the DOM as it is (used when this script is orphaned). */
   private detach(): void {
     this.input = null;
-    this.scope = null;
+    this.main = this.scope = this.scroller = null;
     this.observer?.disconnect();
     this.resizeObserver?.disconnect();
     this.observer = this.resizeObserver = null;
@@ -147,8 +229,7 @@ export class BackgroundPainter {
 
   private mount(): void {
     // A previous copy of this script (before an extension reload) may have left its nodes behind.
-    document.getElementById(LAYER_ID)?.remove();
-    document.getElementById(STYLE_ID)?.remove();
+    for (const id of [LAYER_ID, STYLE_ID, DEBUG_ID]) document.getElementById(id)?.remove();
 
     const style = document.createElement('style');
     style.id = STYLE_ID;
@@ -156,17 +237,28 @@ export class BackgroundPainter {
     (document.head ?? this.html).append(style);
     this.style = style;
 
+    const div = (className: string) => {
+      const d = document.createElement('div');
+      d.className = className;
+      return d;
+    };
     const layer = document.createElement('div');
     layer.id = LAYER_ID;
     layer.setAttribute('aria-hidden', 'true');
-    const image = document.createElement('div');
-    image.className = 'swatch-bg-image';
-    const veil = document.createElement('div');
-    veil.className = 'swatch-bg-veil';
-    layer.append(image, veil);
+    this.plateUnder = div('swatch-bg-plate swatch-bg-plate-under');
+    this.photoEl = div('swatch-bg-photo');
+    this.imageEl = div('swatch-bg-image');
+    this.photoEl.append(this.imageEl, div('swatch-bg-veil'));
+    this.plateOver = div('swatch-bg-plate swatch-bg-plate-over');
+    layer.append(this.plateUnder, this.photoEl, this.plateOver);
     this.html.append(layer);
     this.layer = layer;
-    this.imageEl = image;
+
+    if (this.debug) {
+      this.debugEl = document.createElement('div');
+      this.debugEl.id = DEBUG_ID;
+      this.html.append(this.debugEl);
+    }
 
     this.observer = new MutationObserver(this.onMutations);
     this.observer.observe(this.html, {
@@ -191,23 +283,30 @@ export class BackgroundPainter {
     imageEl.style.backgroundPosition = `${fx * 100}% ${fy * 100}%`;
   }
 
-  private findScope(): Element | null {
+  private findMain(): Element | null {
+    return document.querySelector(SELECTORS.main);
+  }
+
+  private findScope(main: Element | null): Element | null {
     if (!this.input) return null;
-    return this.input.bg.placement === 'page'
-      ? document.body
-      : document.querySelector(SELECTORS.main);
+    return clearsPage(this.input.bg.placement) ? document.body : main;
+  }
+
+  /** Our own nodes; their mutations are ignored. */
+  private isOurs(n: Node): boolean {
+    return [this.layer, this.debugEl, this.style].some((o) => o && (n === o || o.contains(n)));
   }
 
   // ---- Change tracking -------------------------------------------------------------------
 
   private onMutations = (records: MutationRecord[]): void => {
-    const { layer, html } = this;
+    const { html } = this;
     // Our own writes (layer styles, CSS variables on <html>) also land here; they must not
     // schedule another batch, or every batch would trigger the next one.
     let relevant = false;
     for (const r of records) {
       const t = r.target;
-      if (layer && (t === layer || layer.contains(t))) continue;
+      if (this.isOurs(t)) continue;
       if (r.type === 'attributes' && t === html && r.attributeName === 'style') continue;
       relevant = true;
       if (r.type === 'attributes') {
@@ -220,7 +319,7 @@ export class BackgroundPainter {
         else if (this.scope?.contains(t)) this.pendingAttrs.add(t);
       } else {
         for (const n of r.addedNodes) {
-          if (n === layer || n === this.style) continue;
+          if (this.isOurs(n)) continue;
           if (
             n instanceof HTMLStyleElement ||
             (n instanceof HTMLLinkElement && n.rel === 'stylesheet')
@@ -257,8 +356,13 @@ export class BackgroundPainter {
       this.detach();
       return;
     }
-    const scope = this.findScope();
-    if (scope !== this.scope) {
+    const main = this.findMain();
+    const scope = this.findScope(main);
+    if (main !== this.main || scope !== this.scope) {
+      this.resetScope();
+      return;
+    }
+    if (!this.html.hasAttribute(ROOT_ATTR)) {
       this.resetScope();
       return;
     }
@@ -273,6 +377,10 @@ export class BackgroundPainter {
     }
     this.pendingRoots.clear();
     this.pendingAttrs.clear();
+    if (main && this.scroller && !(this.scroller.isConnected && main.contains(this.scroller))) {
+      this.scroller = findScroller(main); // Google swapped the view
+      if (this.scroller) this.resizeObserver?.observe(this.scroller);
+    }
     this.updateLayout();
   }
 
@@ -282,7 +390,7 @@ export class BackgroundPainter {
     for (const el of document.querySelectorAll(`[${CLEAR_ATTR}]`)) el.removeAttribute(CLEAR_ATTR);
   }
 
-  /** Finds the themed area, reads the page's own colors, and marks every surface from scratch. */
+  /** Finds the calendar area, reads the page's own colors, and marks every surface from scratch. */
   private resetScope(): void {
     if (!this.input || !this.layer) return;
     clearTimeout(this.resetTimer);
@@ -293,8 +401,11 @@ export class BackgroundPainter {
     this.unmarkAll();
     this.html.removeAttribute(ROOT_ATTR);
 
-    const scope = this.findScope();
+    const main = this.findMain();
+    const scope = this.findScope(main);
+    this.main = main;
     this.scope = scope;
+    this.scroller = null;
     if (!scope) {
       // Calendar has not drawn its main area yet (or Google changed the page): leave it untouched.
       this.layer.hidden = true;
@@ -303,11 +414,25 @@ export class BackgroundPainter {
       return;
     }
     this.warnedNoScope = false;
+    this.scroller = main ? findScroller(main) : null;
+    const layout = this.measureLayout();
+    if (!planPlacement(this.input.bg.placement, layout)) {
+      this.pauseForMissingTimeGrid();
+      if (this.debug) {
+        this.drawDebug(layout);
+        this.logDebug(null);
+      }
+      return;
+    }
+    this.warnedNoTimeGrid = false;
 
-    // Read Google's real colors while none of our styling is applied.
-    this.surface = firstOpaqueBackground(scope) ?? WHITE;
-    const frame = firstOpaqueBackground(scope.parentElement) ?? this.surface;
+    // Read Google's real colors while none of our styling is applied. The calendar area's
+    // surface is the color used for the veil and the plates, in every placement.
+    const colorSource = main ?? scope;
+    this.surface = firstOpaqueBackground(colorSource) ?? WHITE;
+    const frame = firstOpaqueBackground(colorSource.parentElement) ?? this.surface;
     this.scheme = schemeOf(this.surface);
+    this.mainRadius = main ? getComputedStyle(main).borderRadius : '';
     setStyle(this.html, '--swatch-surface', cssRgb(this.surface));
     setStyle(this.html, '--swatch-frame', cssRgb(frame));
     this.html.setAttribute(ROOT_ATTR, this.input.bg.placement);
@@ -316,8 +441,27 @@ export class BackgroundPainter {
       el.setAttribute(CLEAR_ATTR, CLEAR_ANCESTOR);
     }
     this.classify(scope.querySelectorAll('*'));
+
     this.resizeObserver?.observe(scope);
-    this.updateLayout();
+    if (main) {
+      if (main !== scope) this.resizeObserver?.observe(main);
+      if (this.scroller) this.resizeObserver?.observe(this.scroller);
+    }
+    const plan = this.updateLayout();
+    if (this.debug) this.logDebug(plan);
+  }
+
+  private pauseForMissingTimeGrid(): void {
+    if (this.layer) this.layer.hidden = true;
+    this.unmarkAll();
+    this.html.removeAttribute(ROOT_ATTR);
+    if (!this.warnedNoTimeGrid) {
+      console.warn(
+        LOG,
+        `background paused: "${this.input?.bg.placement}" needs a time-grid region, but none was found; check the day-cell selector in selectors.ts`,
+      );
+      this.warnedNoTimeGrid = true;
+    }
   }
 
   /** Marks the plain page surfaces among `els`. Reads first, then writes, to avoid layout thrash. */
@@ -341,45 +485,53 @@ export class BackgroundPainter {
 
   // ---- Layout and readability ------------------------------------------------------------
 
-  private updateLayout(): void {
-    const { input, layer, scope } = this;
-    if (!input || !layer) return;
-    if (!scope) {
-      layer.hidden = true;
-      return;
+  /** Boxes of the calendar area and its visible time grid, in viewport pixels. */
+  private measureLayout() {
+    const viewport = viewportBox();
+    const { main, scroller } = this;
+    if (!main) return { viewport, main: null, timeGrid: null, cells: null, scrollerBox: null };
+    const mainBox = boxOf(main);
+    const cells = unionBoxes([...main.querySelectorAll(SELECTORS.dayCell)].map(boxOf));
+    const scrollerBox = scroller ? boxOf(scroller) : null;
+    const grid = visibleTimeGrid(cells, scrollerBox);
+    const timeGrid = grid && intersectBox(grid, mainBox);
+    return { viewport, main: mainBox, timeGrid, cells, scrollerBox };
+  }
+
+  private updateLayout(): PlacementPlan | null {
+    const { input, layer, photoEl, plateUnder, plateOver } = this;
+    if (!input || !layer || !photoEl || !plateUnder || !plateOver) return null;
+    const layout = this.measureLayout();
+    const plan = this.scope ? planPlacement(input.bg.placement, layout) : null;
+    if (this.debug) this.drawDebug(layout);
+    if (!plan) {
+      this.pauseForMissingTimeGrid();
+      return null;
     }
     layer.hidden = false;
 
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const { placement } = input.bg;
-    let region: Box = { x: 0, y: 0, w: vw, h: vh };
-    if (placement === 'grid') region = boxOf(scope);
-    if (placement === 'peek')
-      region = unionBox(scope.querySelectorAll(SELECTORS.grid)) ?? boxOf(scope);
-
-    const px = (v: number) => `${Math.round(v)}px`;
-    setStyle(
-      layer,
-      'clip-path',
-      placement === 'page'
-        ? ''
-        : `inset(${px(region.y)} ${px(vw - region.x - region.w)} ${px(vh - region.y - region.h)} ${px(region.x)})`,
-    );
+    setStyle(photoEl, 'clip-path', insetClip(plan.photo));
+    placeBox(plateUnder, plan.plateUnder, this.mainRadius);
+    placeBox(plateOver, plan.plateOver);
 
     let r: Readability = { dim: input.bg.dim, blur: input.bg.blur };
     if (input.bg.auto) {
       const display = coverBox(
         input.image.width,
         input.image.height,
-        { x: 0, y: 0, w: vw, h: vh },
+        layout.viewport,
         input.bg.focus,
       );
-      const stats = regionStats(input.lum, regionInImage(display, region));
-      r = autoReadability(stats, relativeLuminance(this.surface), this.scheme);
+      const include = regionInImage(display, plan.measure.include);
+      const exclude = plan.measure.exclude ? regionInImage(display, plan.measure.exclude) : null;
+      r = autoReadability(
+        regionStats(input.lum, include, exclude),
+        relativeLuminance(this.surface),
+        this.scheme,
+      );
       const readout: AutoReadout = {
         imageKey: input.imageKey,
-        placement,
+        placement: input.bg.placement,
         focus: input.bg.focus,
         dim: r.dim,
         blur: r.blur,
@@ -393,5 +545,50 @@ export class BackgroundPainter {
     }
     setStyle(this.html, '--swatch-dim', String(r.dim));
     setStyle(this.html, '--swatch-blur', `${r.blur}px`);
+    return plan;
+  }
+
+  // ---- Debug mode ------------------------------------------------------------------------
+
+  private drawDebug(layout: ReturnType<BackgroundPainter['measureLayout']>): void {
+    const el = this.debugEl;
+    if (!el) return;
+    const boxes: [string, string, Box | null][] = [
+      ['calendar area (main)', '#1a73e8', layout.main],
+      ['scrolling area', '#f29900', layout.scrollerBox],
+      ['day cells', '#188038', layout.cells],
+      ['time grid', '#d01884', layout.timeGrid],
+    ];
+    el.replaceChildren(
+      ...boxes
+        .filter(([, , b]) => b)
+        .map(([label, color, b], i) => {
+          const d = document.createElement('div');
+          placeBox(d, b);
+          d.style.setProperty('--c', color);
+          d.style.margin = `${i * 3}px`; // keep coincident outlines visible
+          const tag = document.createElement('span');
+          tag.textContent = label;
+          tag.style.top = `${i * 14}px`;
+          d.append(tag);
+          return d;
+        }),
+    );
+  }
+
+  private logDebug(plan: PlacementPlan | null): void {
+    const { main } = this;
+    console.info(LOG, 'debug', {
+      placement: this.input?.bg.placement,
+      drawnAs: plan?.placement ?? 'paused (required page region not found)',
+      calendarArea: describe(main),
+      scrollingArea: describe(this.scroller),
+      dayCells: main ? main.querySelectorAll(SELECTORS.dayCell).length : 0,
+      timeGrid: this.measureLayout().timeGrid,
+      clearedSurfaces: document.querySelectorAll(`[${CLEAR_ATTR}="${CLEAR_SURFACE}"]`).length,
+      clearedContainers: document.querySelectorAll(`[${CLEAR_ATTR}="${CLEAR_ANCESTOR}"]`).length,
+      surface: cssRgb(this.surface),
+      scheme: this.scheme,
+    });
   }
 }

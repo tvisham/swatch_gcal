@@ -5,6 +5,7 @@
 import { hexToRgb, relativeLuminance } from '../lib/color';
 import { coverBox, regionInImage, type Box } from '../lib/cover';
 import type { StoredImage } from '../lib/image';
+import { planPlacement, type PageLayout, type PlacementPlan } from '../lib/placement';
 import { autoReadability, regionStats, type LumGrid, type Readability } from '../lib/readability';
 import type { Scheme } from '../lib/surface';
 import type { Background, Placement } from '../lib/theme';
@@ -27,8 +28,17 @@ export const BOXES = {
   },
 } satisfies Record<string, Box>;
 
-export function regionFor(placement: Placement): Box {
-  return placement === 'page' ? BOXES.page : placement === 'grid' ? BOXES.main : BOXES.grid;
+/** The stand-in layout: grid = the time grid's empty slots (not the day headers or time labels). */
+export const PREVIEW_LAYOUT: PageLayout = {
+  viewport: BOXES.page,
+  main: BOXES.main,
+  timeGrid: BOXES.grid,
+};
+
+/** The same plan the content script uses, applied to the stand-in layout. */
+export function previewPlan(placement: Placement): PlacementPlan {
+  // The stand-in layout always has a calendar area, so this is never null.
+  return planPlacement(placement, PREVIEW_LAYOUT)!;
 }
 
 /** Box as CSS percentages of the preview frame. */
@@ -66,7 +76,9 @@ export function estimateReadability(
   scheme: Scheme,
 ): Readability {
   const display = coverBox(image.width, image.height, BOXES.page, bg.focus);
-  const stats = regionStats(lum, regionInImage(display, regionFor(bg.placement)));
+  const { measure } = previewPlan(bg.placement);
+  const exclude = measure.exclude ? regionInImage(display, measure.exclude) : null;
+  const stats = regionStats(lum, regionInImage(display, measure.include), exclude);
   const surfaceLum = relativeLuminance(hexToRgb(PAGE_COLORS[scheme].surface)!);
   return autoReadability(stats, surfaceLum, scheme);
 }

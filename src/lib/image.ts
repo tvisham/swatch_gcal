@@ -1,4 +1,4 @@
-/** Photo handling in the browser: shrink an upload for storage, and build a small luminance map for auto readability. */
+/** Pictures in the browser: shrink an upload for storage, read pixels for color extraction, and build a luminance map for auto readability. */
 import { srgbToLinear } from './color';
 import type { LumGrid } from './readability';
 
@@ -54,19 +54,51 @@ export async function shrinkImageFile(file: Blob, quality = 0.85): Promise<Store
 
 const LINEAR = Array.from({ length: 256 }, (_, i) => srgbToLinear(i / 255));
 
-/** Decodes a photo and returns its relative luminance on a grid of at most `maxSide` px. */
-export async function lumGridFromDataUrl(dataUrl: string, maxSide = 160): Promise<LumGrid> {
-  const img = new Image();
-  img.src = dataUrl;
-  await img.decode();
-  const { width, height } = fitWithin(img.naturalWidth, img.naturalHeight, maxSide, maxSide);
+/** Raw RGBA pixels of a picture, shrunk. */
+export type Pixels = { data: Uint8ClampedArray; width: number; height: number };
+
+/**
+ * Decodes a picture (a data URL or an uploaded file) and returns its pixels, shrunk to fit in
+ * `maxSide` × `maxSide`. Transparent areas stay transparent.
+ */
+export async function pixelsFromImage(source: string | Blob, maxSide: number): Promise<Pixels> {
+  let drawable: CanvasImageSource;
+  let w: number;
+  let h: number;
+  if (typeof source === 'string') {
+    const img = new Image();
+    img.src = source;
+    await img.decode();
+    [drawable, w, h] = [img, img.naturalWidth, img.naturalHeight];
+  } else {
+    if (source.size > MAX_UPLOAD_BYTES)
+      throw new Error('That file is over 40 MB. Try a smaller picture.');
+    let bitmap: ImageBitmap;
+    try {
+      bitmap = await createImageBitmap(source);
+    } catch {
+      throw new Error('That file could not be read as an image.');
+    }
+    [drawable, w, h] = [bitmap, bitmap.width, bitmap.height];
+  }
+  const { width, height } = fitWithin(w, h, maxSide, maxSide);
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) throw new Error('Canvas is not available.');
-  ctx.drawImage(img, 0, 0, width, height);
-  const px = ctx.getImageData(0, 0, width, height).data;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(drawable, 0, 0, width, height);
+  if (drawable instanceof ImageBitmap) drawable.close();
+  return { data: ctx.getImageData(0, 0, width, height).data, width, height };
+}
+
+/** Size pictures are shrunk to before extracting colors (about 10,000 pixels). */
+export const EXTRACT_SIDE = 100;
+
+/** Decodes a photo and returns its relative luminance on a grid of at most `maxSide` px. */
+export async function lumGridFromDataUrl(dataUrl: string, maxSide = 160): Promise<LumGrid> {
+  const { data: px, width, height } = await pixelsFromImage(dataUrl, maxSide);
   const data = new Float32Array(width * height);
   for (let i = 0; i < data.length; i++) {
     const o = i * 4;
