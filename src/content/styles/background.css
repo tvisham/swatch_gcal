@@ -1,0 +1,41 @@
+/* Background layer for the Swatch content script. Loaded as text and injected as one <style>. */
+
+html[data-swatch-bg] {
+  background: var(--swatch-frame, #fff) !important;
+}
+
+/* Page surfaces (and the containers above the themed area) become see-through. */
+html[data-swatch-bg] [data-swatch-clear] {
+  background-color: transparent !important;
+  background-image: none !important;
+}
+
+#swatch-bg-layer {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  overflow: hidden;
+  contain: strict;
+}
+
+#swatch-bg-layer[hidden] {
+  display: none;
+}
+
+#swatch-bg-layer > .swatch-bg-image {
+  position: absolute;
+  /* Overscan so the blur does not fade out at the edges. */
+  inset: calc(var(--swatch-blur, 0px) * -2);
+  background-size: cover;
+  background-repeat: no-repeat;
+  filter: blur(var(--swatch-blur, 0px));
+}
+
+#swatch-bg-layer > .swatch-bg-veil {
+  position: absolute;
+  inset: 0;
+  background: var(--swatch-surface, #fff);
+  opacity: var(--swatch-dim, 0.35);
+  transition: opacity 0.2s ease;
+}

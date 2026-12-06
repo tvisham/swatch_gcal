@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "Swatch",
+  "version": "0.0.1",
+  "description": "Turn any image into an aesthetic theme for Google Calendar.",
+  "permissions": ["storage", "unlimitedStorage"],
+  "action": {
+    "default_title": "Swatch",
+    "default_popup": "src/popup/index.html"
+  },
+  "options_ui": {
+    "page": "src/options/index.html",
+    "open_in_tab": true
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://calendar.google.com/*"],
+      "js": ["src/content/content.ts"],
+      "run_at": "document_idle"
+    }
+  ]
+}

@@ -1,0 +1,134 @@
+/** A miniature, made-up week view showing how the background, placement, dim and blur will look. */
+import type { CSSProperties } from 'react';
+import type { StoredImage } from '../lib/image';
+import type { Readability } from '../lib/readability';
+import type { Scheme } from '../lib/surface';
+import type { Background } from '../lib/theme';
+import { BOXES, PAGE_COLORS, VIEW, pct, regionFor } from './previewLayout';
+
+const DAYS = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+const DATES = [6, 7, 8, 9, 10, 11, 12];
+const TODAY = 2;
+const FIRST_HOUR = 8;
+const HOURS = 10;
+/** Google's own default event colors, so the preview shows the page before Phase 3 recolors it. */
+const EVENTS = [
+  { day: 1, start: 9, len: 1, color: '#039be5', title: 'Standup' },
+  { day: 1, start: 13, len: 2, color: '#33b679', title: 'Design review' },
+  { day: 2, start: 10, len: 1.5, color: '#8e24aa', title: 'Lecture' },
+  { day: 3, start: 8.5, len: 1, color: '#f4511e', title: 'Gym' },
+  { day: 3, start: 15, len: 1, color: '#039be5', title: '1:1' },
+  { day: 4, start: 11, len: 2, color: '#e67c73', title: 'Lunch with Sam' },
+  { day: 5, start: 9, len: 3, color: '#33b679', title: 'Focus time' },
+];
+
+/** CSS length scaled from preview pixels (out of 1440) to the frame's width. */
+const cq = (px: number) => `${(px / VIEW.w) * 100}cqw`;
+
+type Props = { bg: Background; image: StoredImage; shown: Readability; scheme: Scheme };
+
+export function Preview({ bg, image, shown, scheme }: Props) {
+  const colors = PAGE_COLORS[scheme];
+  const region = regionFor(bg.placement);
+  const clip =
+    bg.placement === 'page'
+      ? undefined
+      : `inset(${(region.y / VIEW.h) * 100}% ${((VIEW.w - region.x - region.w) / VIEW.w) * 100}% ${((VIEW.h - region.y - region.h) / VIEW.h) * 100}% ${(region.x / VIEW.w) * 100}%)`;
+  const peekSurface: CSSProperties = bg.placement === 'peek' ? { background: colors.surface } : {};
+  const main = BOXES.main;
+  const grid = BOXES.grid;
+  const dayW = grid.w / 7;
+  const hourH = grid.h / HOURS;
+
+  return (
+    <div
+      className="preview"
+      style={{ background: colors.frame, color: colors.text, aspectRatio: `${VIEW.w} / ${VIEW.h}` }}
+      aria-label="Preview of your calendar with this background"
+      role="img"
+    >
+      <div className="pv-layer" style={{ clipPath: clip }}>
+        <div
+          className="pv-image"
+          style={{
+            backgroundImage: `url("${image.dataUrl}")`,
+            backgroundPosition: `${bg.focus[0] * 100}% ${bg.focus[1] * 100}%`,
+            filter: `blur(${cq(shown.blur)})`,
+            inset: `calc(${cq(shown.blur)} * -2)`,
+          }}
+        />
+        <div className="pv-veil" style={{ background: colors.surface, opacity: shown.dim }} />
+      </div>
+
+      <div className="pv-header" style={pct({ x: 0, y: 0, w: VIEW.w, h: main.y })}>
+        <span className="pv-logo" />
+        <span>Calendar</span>
+        <span className="pv-muted">December 2026</span>
+      </div>
+
+      <div className="pv-sidebar" style={pct({ x: 0, y: main.y, w: main.x, h: VIEW.h - main.y })}>
+        <span className="pv-create" style={{ background: colors.surface }}>
+          + Create
+        </span>
+        <span className="pv-muted">My calendars</span>
+        {['#039be5', '#33b679', '#8e24aa', '#f4511e'].map((c, i) => (
+          <span key={c} className="pv-cal">
+            <i style={{ background: c }} />
+            {['Personal', 'Work', 'Classes', 'Fitness'][i]}
+          </span>
+        ))}
+      </div>
+
+      <div
+        className="pv-dayheader"
+        style={{ ...pct({ x: main.x, y: main.y, w: main.w, h: grid.y - main.y }), ...peekSurface }}
+      >
+        {DAYS.map((d, i) => (
+          <div
+            key={d}
+            className="pv-day"
+            style={{ left: cq(grid.x - main.x + i * dayW), width: cq(dayW) }}
+          >
+            <span className="pv-muted">{d}</span>
+            <b className={i === TODAY ? 'pv-today' : undefined}>{DATES[i]}</b>
+          </div>
+        ))}
+      </div>
+
+      <div
+        className="pv-timecol"
+        style={{ ...pct({ x: main.x, y: grid.y, w: grid.x - main.x, h: grid.h }), ...peekSurface }}
+      >
+        {Array.from({ length: HOURS }, (_, h) => (
+          <span key={h} className="pv-muted" style={{ top: cq(h * hourH) }}>
+            {((FIRST_HOUR + h - 1) % 12) + 1} {FIRST_HOUR + h < 12 ? 'AM' : 'PM'}
+          </span>
+        ))}
+      </div>
+
+      <div
+        className="pv-grid"
+        style={{
+          ...pct(grid),
+          backgroundImage: `repeating-linear-gradient(to bottom, ${colors.line} 0 1px, transparent 1px ${cq(hourH)}), repeating-linear-gradient(to right, ${colors.line} 0 1px, transparent 1px ${cq(dayW)})`,
+        }}
+      >
+        {EVENTS.map((e) => (
+          <div
+            key={`${e.day}-${e.start}`}
+            className="pv-event"
+            style={{
+              left: cq(e.day * dayW + 2),
+              top: cq((e.start - FIRST_HOUR) * hourH + 1),
+              width: cq(dayW - 8),
+              height: cq(e.len * hourH - 3),
+              background: e.color,
+            }}
+          >
+            {e.title}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
