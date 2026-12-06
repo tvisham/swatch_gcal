@@ -1,6 +1,7 @@
 /**
  * What each placement means on the page: where the photo shows, which areas get a solid
- * page-colored "plate", whose surfaces are made see-through, and where auto readability measures.
+ * page-colored "plate", and whose surfaces are made see-through. (Backing and auto readability
+ * per region build on this, see backing.ts.)
  * Used by the content script (real page boxes) and the editor preview (stand-in boxes).
  */
 import type { Box } from './cover';
@@ -26,8 +27,6 @@ export type PlacementPlan = {
   plateUnder: Box | null;
   /** Solid page-colored block over the photo (Frame: the time grid). */
   plateOver: Box | null;
-  /** Where the photo is visible, for auto readability: `include` minus `exclude`. */
-  measure: { include: Box; exclude: Box | null };
 };
 
 export function intersectBox(a: Box, b: Box): Box | null {
@@ -69,14 +68,13 @@ export function visibleTimeGrid(cells: Box | null, scroller: Box | null): Box | 
  * Peek and Frame never fall back to a broader placement when the time grid is missing.
  */
 export function planPlacement(placement: Placement, layout: PageLayout): PlacementPlan | null {
-  const { viewport, main, timeGrid } = layout;
+  const { main, timeGrid } = layout;
   const page: PlacementPlan = {
     placement: 'page',
     clear: 'page',
     photo: null,
     plateUnder: null,
     plateOver: null,
-    measure: { include: viewport, exclude: null },
   };
   switch (placement) {
     case 'page':
@@ -87,7 +85,6 @@ export function planPlacement(placement: Placement, layout: PageLayout): Placeme
         ...page,
         placement: 'frame',
         plateOver: timeGrid,
-        measure: { include: viewport, exclude: timeGrid },
       };
     case 'grid':
     case 'peek': {
@@ -98,7 +95,6 @@ export function planPlacement(placement: Placement, layout: PageLayout): Placeme
         photo: main,
         plateUnder: null,
         plateOver: null,
-        measure: { include: main, exclude: null },
       };
       if (placement === 'grid') return grid;
       if (!timeGrid) return null;
@@ -107,7 +103,6 @@ export function planPlacement(placement: Placement, layout: PageLayout): Placeme
         placement: 'peek',
         photo: timeGrid,
         plateUnder: main,
-        measure: { include: timeGrid, exclude: null },
       };
     }
   }

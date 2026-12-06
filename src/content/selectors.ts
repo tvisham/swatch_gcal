@@ -20,6 +20,12 @@ export const SELECTORS = {
   dayCell: '[role="gridcell"]',
   /** UNVERIFIED. Event chips. Their colors are never touched by the background. */
   event: '[data-eventid], [data-eventchip]',
+  /**
+   * UNVERIFIED. Today's date marker: the filled circle on today's date in the day headers (and
+   * the mini calendar). Event styles restyle it; if it matches nothing, it simply keeps the accent
+   * color. Must match the circle itself, not the whole header cell.
+   */
+  today: '[aria-current="date"]',
   /** Pop-ups and menus that must stay solid so they are readable over the photo. */
   overlay:
     '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tooltip"]',

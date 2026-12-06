@@ -1,0 +1,23 @@
+/* Frosted: see-through chips that blur whatever is behind them (best with a background photo). */
+[data-swatch-style='frosted'] [data-swatch-ev] {
+  background-color: var(--swatch-glass) !important;
+  -webkit-backdrop-filter: blur(8px) saturate(1.3);
+  backdrop-filter: blur(8px) saturate(1.3);
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 0.35),
+    0 1px 3px rgb(0 0 0 / 0.12) !important;
+  border-radius: 10px !important;
+}
+[data-swatch-style='frosted'] [data-swatch-ev],
+[data-swatch-style='frosted'] [data-swatch-ev] * {
+  color: var(--swatch-glass-ink) !important;
+  font-weight: 500 !important;
+}
+[data-swatch-style='frosted'] [data-swatch-today] {
+  background-color: color-mix(in srgb, var(--swatch-accent) 70%, transparent) !important;
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.4) !important;
+  color: var(--swatch-accent-ink) !important;
+  border-radius: 999px !important;
+}

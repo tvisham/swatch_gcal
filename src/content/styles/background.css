@@ -23,7 +23,7 @@ html[data-swatch-bg] [data-swatch-clear] {
   display: none;
 }
 
-/* The photo and its veil, clipped to where this placement shows the photo. */
+/* The photo and its backings, clipped to where this placement shows the photo. */
 #swatch-bg-layer > .swatch-bg-photo {
   position: absolute;
   inset: 0;
@@ -39,12 +39,14 @@ html[data-swatch-bg] [data-swatch-clear] {
   filter: blur(var(--swatch-blur, 0px));
 }
 
-.swatch-bg-photo > .swatch-bg-veil {
+/* One box per region piece (top bar, sidebar, day headers, time grid); color and opacity set inline. */
+.swatch-bg-backings > div {
   position: absolute;
-  inset: 0;
-  background: var(--swatch-tint-surface, var(--swatch-surface, #fff));
-  opacity: var(--swatch-dim, 0.35);
   transition: opacity 0.2s ease;
+}
+
+.swatch-bg-backings > div[hidden] {
+  display: none;
 }
 
 /* Solid blocks in the page's own color: under the photo (Peek) or over it (Frame). */

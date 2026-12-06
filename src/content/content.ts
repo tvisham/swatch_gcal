@@ -1,9 +1,11 @@
 /**
  * Content script for calendar.google.com: reads the active theme and paints it onto the page,
  * live. The background painter draws the photo; the recolorer applies the palette and roles;
- * the panel offers drag-to-reassign, Shuffle and the on/off switch.
+ * the event styler gives chips their shape; the panel offers drag-to-reassign, Shuffle and the
+ * on/off switch.
  */
 import { BackgroundPainter } from './background';
+import { EventStyler } from './eventStyle';
 import { Panel } from './panel';
 import { Recolorer } from './recolor';
 import { assignColors, byBusiest, sameMapping, shuffleColors, type SeenColor } from '../lib/assign';
@@ -51,6 +53,8 @@ const recolor = new Recolorer((now) => {
   })).catch(warn('could not save color assignments'));
 }, isAlive);
 
+const styler = new EventStyler();
+
 const panel = new Panel({
   onAssign: (key, hex) => {
     patchActiveTheme((t) => ({ ...t, calendarColors: { ...t.calendarColors, [key]: hex } })).catch(
@@ -90,8 +94,6 @@ async function apply(): Promise<void> {
   const gen = ++generation;
   try {
     const [t, on] = await Promise.all([getActiveTheme(), getEnabled()]);
-    const bg = t.background;
-    const loaded = on && bg?.imageKey ? await loadPhoto(bg.imageKey) : null;
     if (gen !== generation) return; // a newer change arrived while we were loading
     theme = t;
     enabled = on;
@@ -101,23 +103,32 @@ async function apply(): Promise<void> {
       // "Back to Google default": remove everything from the page; the theme stays saved.
       painter.clear();
       recolor.clear();
+      styler.clear();
       paintedAs = '';
       return;
     }
 
+    // Colors first: they need nothing loaded, so they never wait for the photo to decode.
+    if (t.palette.length) {
+      recolor.apply({ palette: t.palette, mapping: t.calendarColors, roles: effectiveRoles(t) });
+      styler.apply(t.eventStyle);
+    } else {
+      // Styles draw with the colors the recolorer sets, so they need a palette too.
+      recolor.clear();
+      styler.clear();
+    }
+
+    const bg = t.background;
+    const loaded = bg?.imageKey ? await loadPhoto(bg.imageKey) : null;
+    if (gen !== generation) return;
     if (bg && loaded)
       painter.paint({ bg, imageKey: loaded.key, image: loaded.image, lum: loaded.lum });
     else painter.clear();
 
-    if (t.palette.length) {
-      recolor.apply({ palette: t.palette, mapping: t.calendarColors, roles: effectiveRoles(t) });
-      // Showing, hiding or moving the background changes which panels are see-through.
-      const now = bg && loaded ? `${loaded.key}|${bg.placement}` : 'none';
-      if (paintedAs && now !== paintedAs) recolor.rescan();
-      paintedAs = now;
-    } else {
-      recolor.clear();
-    }
+    // Showing, hiding or moving the background changes which panels are see-through.
+    const now = bg && loaded ? `${loaded.key}|${bg.placement}` : 'none';
+    if (t.palette.length && paintedAs && now !== paintedAs) recolor.rescan();
+    paintedAs = now;
   } catch (err) {
     warn('could not apply the theme')(err);
   }

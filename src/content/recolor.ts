@@ -10,6 +10,7 @@ import { SELECTORS } from './selectors';
 import { CLEAR_ATTR, RC_ATTR, RC_STYLE_ID, isOwnNode, withOwnStylesOff } from './shared';
 import type { Mapping, SeenColor } from '../lib/assign';
 import { parseCssColor, rgbToHex, type RGB, type RGBA } from '../lib/color';
+import { accentVars, chipSize, EVENT_ATTR, TODAY_ATTR, type ChipSize } from '../lib/eventStyles';
 import { GOOGLE_EVENT_COLORS, rehue, type Roles } from '../lib/roles';
 import {
   buildRecolorCss,
@@ -27,6 +28,9 @@ const SMALL_MAX = 40;
 const RESET_DELAY_MS = 300;
 const SEEN_DELAY_MS = 400;
 const TINT_VARS = ['--swatch-tint-frame', '--swatch-tint-surface'];
+const ACCENT_VARS = Object.keys(accentVars('#000000', { r: 255, g: 255, b: 255 }));
+/** An event's fill must be at least this big to be styled as a chip (not a dot in month view). */
+const CHIP_MIN = { width: 24, area: 240 };
 
 const cssRgb = ({ r, g, b }: RGB) => `rgb(${Math.round(r)} ${Math.round(g)} ${Math.round(b)})`;
 
@@ -96,8 +100,11 @@ export class Recolorer {
   private style: HTMLStyleElement | null = null;
   /** Every token in use, by name. */
   private tokens = new Map<string, Token>();
-  /** Event id -> its calendar color and the area of that color. */
-  private events = new Map<string, { key: string; area: number }>();
+  /** Event id -> its calendar color, the area of that color, and the chip that shows it. */
+  private events = new Map<
+    string,
+    { key: string; area: number; el: HTMLElement | null; size: ChipSize }
+  >();
   private frame: RGB | null = null;
   private panel: RGB | null = null;
   private observer: MutationObserver | null = null;
@@ -155,14 +162,19 @@ export class Recolorer {
     this.batchFrame = this.resetTimer = this.seenTimer = 0;
     this.pendingRoots.clear();
     this.pendingAttrs.clear();
-    for (const el of document.querySelectorAll(`[${RC_ATTR}]`)) el.removeAttribute(RC_ATTR);
+    this.removeMarks();
     document.getElementById(RC_STYLE_ID)?.remove();
-    for (const v of TINT_VARS) this.html.style.removeProperty(v);
+    for (const v of [...TINT_VARS, ...ACCENT_VARS]) this.html.style.removeProperty(v);
     if (this.html.getAttribute('style') === '') this.html.removeAttribute('style');
     this.style = null;
     this.tokens.clear();
     this.events.clear();
     this.lastCss = '';
+  }
+
+  private removeMarks(): void {
+    for (const attr of [RC_ATTR, EVENT_ATTR, TODAY_ATTR])
+      for (const el of document.querySelectorAll(`[${attr}]`)) el.removeAttribute(attr);
   }
 
   private mount(): void {
@@ -265,7 +277,7 @@ export class Recolorer {
     this.resetTimer = 0;
     this.pendingRoots.clear();
     this.pendingAttrs.clear();
-    for (const el of document.querySelectorAll(`[${RC_ATTR}]`)) el.removeAttribute(RC_ATTR);
+    this.removeMarks();
     this.tokens.clear();
     this.events.clear();
     withOwnStylesOff(() => {
@@ -289,26 +301,45 @@ export class Recolorer {
     for (const el of els) {
       if (!(el instanceof HTMLElement) || isOwnNode(el)) continue;
       if (!full && el.hasAttribute(CLEAR_ATTR)) continue;
-      if (el.hasAttribute(RC_ATTR)) strip.push(el);
+      if ([RC_ATTR, EVENT_ATTR, TODAY_ATTR].some((a) => el.hasAttribute(a))) strip.push(el);
       items.push({ el, event: null, s: null as unknown as ColorSample });
     }
-    for (const el of strip) el.removeAttribute(RC_ATTR); // read Google's color, not ours
+    // Read Google's colors, not ours: drop our marks (and with them our rules) first.
+    for (const el of strip) {
+      el.removeAttribute(RC_ATTR);
+      el.removeAttribute(EVENT_ATTR);
+      el.removeAttribute(TODAY_ATTR);
+    }
+    const touched = new Set<string>();
     for (const item of items) {
       item.event = item.el.closest(SELECTORS.event);
       item.s = sample(item.el);
       // Each event's calendar color: its biggest colored fill.
       if (item.event && item.s.bg && isCalendarCandidate(item.s.bg)) {
         const id = eventIdOf(item.event);
-        const area = item.el.offsetWidth * item.el.offsetHeight;
+        const w = item.el.offsetWidth;
+        const area = w * item.el.offsetHeight;
         const prev = this.events.get(id);
-        if (!prev || area > prev.area) this.events.set(id, { key: rgbToHex(item.s.bg), area });
+        if (!prev || area > prev.area || prev.el === item.el) {
+          const chip = w >= CHIP_MIN.width && area >= CHIP_MIN.area ? item.el : null;
+          if (prev?.el && prev.el !== chip) prev.el.removeAttribute(EVENT_ATTR);
+          const size = chipSize(item.el.offsetHeight);
+          this.events.set(id, { key: rgbToHex(item.s.bg), area, el: chip, size });
+        }
+        touched.add(id);
       }
     }
     // Events whose only color is a border or a dot still count.
     for (const item of items) {
       if (!item.event || this.events.has(eventIdOf(item.event))) continue;
       const c = item.s.borders.find((b) => b && isCalendarCandidate(b)) ?? null;
-      if (c) this.events.set(eventIdOf(item.event), { key: rgbToHex(c), area: 0 });
+      if (c)
+        this.events.set(eventIdOf(item.event), {
+          key: rgbToHex(c),
+          area: 0,
+          el: null,
+          size: 'tiny',
+        });
     }
 
     const calendarKeys = this.calendarKeys();
@@ -317,6 +348,14 @@ export class Recolorer {
       const tokens = tokensFor(s, { inEvent: event !== null, calendarKeys, frameKey });
       for (const t of tokens) this.tokens.set(t.name, t);
       if (tokens.length) el.setAttribute(RC_ATTR, tokens.map((t) => t.name).join(' '));
+      if (el.matches(SELECTORS.today)) el.setAttribute(TODAY_ATTR, '');
+    }
+    // The event styles draw on each event's chip.
+    for (const id of touched) {
+      const ev = this.events.get(id);
+      // The value says how tall the chip is, so styles can adapt (Journal's title font).
+      if (ev?.el?.isConnected && ev.el.getAttribute(EVENT_ATTR) !== ev.size)
+        ev.el.setAttribute(EVENT_ATTR, ev.size);
     }
   }
 
@@ -325,7 +364,9 @@ export class Recolorer {
   private writeCss(): void {
     const { input, style } = this;
     if (!input || !style) return;
-    const css = buildRecolorCss(this.tokens.values(), input.mapping, input.roles, RC_ATTR);
+    // The panel color as shown (tinted by the surface role): what event styles draw against.
+    const paper = this.panel ? rehue(this.panel, input.roles.surface, 'surface') : undefined;
+    const css = buildRecolorCss(this.tokens.values(), input.mapping, input.roles, RC_ATTR, paper);
     if (css !== this.lastCss) {
       style.textContent = css;
       this.lastCss = css;
@@ -339,6 +380,13 @@ export class Recolorer {
     };
     setVar('--swatch-tint-frame', this.frame, 'tint');
     setVar('--swatch-tint-surface', this.panel, 'surface');
+    // For the today marker in the event styles.
+    for (const [name, value] of Object.entries(
+      accentVars(input.roles.accent, paper ?? { r: 255, g: 255, b: 255 }),
+    )) {
+      if (this.html.style.getPropertyValue(name) !== value)
+        this.html.style.setProperty(name, value);
+    }
   }
 
   private scheduleSeen(): void {

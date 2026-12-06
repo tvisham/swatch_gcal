@@ -1,0 +1,15 @@
+/* Soft pill: rounded chips, a soft fill in the calendar's hue, deeper text in the same hue. */
+[data-swatch-style='pill'] [data-swatch-ev] {
+  background-color: var(--swatch-tone) !important;
+  border-radius: 12px !important;
+}
+[data-swatch-style='pill'] [data-swatch-ev],
+[data-swatch-style='pill'] [data-swatch-ev] * {
+  color: var(--swatch-tone-ink) !important;
+  font-weight: 500 !important;
+}
+[data-swatch-style='pill'] [data-swatch-today] {
+  background-color: var(--swatch-accent-tone) !important;
+  color: var(--swatch-accent-tone-ink) !important;
+  border-radius: 999px !important;
+}

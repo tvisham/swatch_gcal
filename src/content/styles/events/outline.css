@@ -1,0 +1,20 @@
+/* Outline: panel-colored chips with a thin colored border and a thick colored stripe on the left. */
+[data-swatch-style='outline'] [data-swatch-ev] {
+  background-color: var(--swatch-tint-surface, Canvas) !important;
+  box-shadow:
+    inset 0 0 0 1.5px var(--swatch-c),
+    inset 5px 0 0 var(--swatch-c) !important;
+  border-radius: 6px !important;
+}
+[data-swatch-style='outline'] [data-swatch-ev],
+[data-swatch-style='outline'] [data-swatch-ev] * {
+  color: var(--swatch-line) !important;
+  font-weight: 500 !important;
+}
+/* Today: a ring instead of a filled circle. */
+[data-swatch-style='outline'] [data-swatch-today] {
+  background-color: transparent !important;
+  box-shadow: inset 0 0 0 2px var(--swatch-accent) !important;
+  color: var(--swatch-accent-line) !important;
+  border-radius: 999px !important;
+}

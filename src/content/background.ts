@@ -2,8 +2,9 @@
  * Paints the background photo behind Google Calendar.
  *
  * How it works:
- * - A fixed layer sits at z-index -1, under the page. It holds the photo (with a veil in the
- *   page's own surface color) and up to two solid "plates" in that same color.
+ * - A fixed layer sits at z-index -1, under the page. It holds the photo, a backing per page
+ *   region over it (color + opacity, see src/lib/backing.ts), and up to two solid "plates" in
+ *   the page's own surface color.
  * - Plain page surfaces (white / near-black panels) are marked `data-swatch-clear` and made
  *   transparent; colored things (events, today marker, selections, lines, buttons, pop-ups) are
  *   left alone. The containers between <html> and the cleared area are cleared too.
@@ -29,8 +30,15 @@ import {
   isOwnNode,
   withOwnStylesOff,
 } from './shared';
-import { WHITE, parseCssColor, relativeLuminance, type RGB } from '../lib/color';
-import { coverBox, regionInImage, type Box } from '../lib/cover';
+import {
+  autoBacking,
+  backingBoxes,
+  shownBacking,
+  type BackingReadout,
+  type Veil,
+} from '../lib/backing';
+import { WHITE, hexToRgb, parseCssColor, relativeLuminance, type RGB } from '../lib/color';
+import type { Box } from '../lib/cover';
 import type { StoredImage } from '../lib/image';
 import {
   intersectBox,
@@ -39,17 +47,24 @@ import {
   visibleTimeGrid,
   type PlacementPlan,
 } from '../lib/placement';
-import { autoReadability, regionStats, type LumGrid, type Readability } from '../lib/readability';
+import type { LumGrid } from '../lib/readability';
 import type { AutoReadout } from '../lib/storage';
 import { isSurfaceColor, schemeOf, type Scheme } from '../lib/surface';
-import type { Background, Placement } from '../lib/theme';
+import { REGIONS, type Background, type Placement, type Region } from '../lib/theme';
 
 const ROOT_ATTR = 'data-swatch-bg';
 /** A page surface we made transparent. */
 const CLEAR_SURFACE = 's';
 /** A container above the cleared area (or the area itself), always transparent. */
 const CLEAR_ANCESTOR = 'a';
-const CSS_VARS = ['--swatch-dim', '--swatch-blur', '--swatch-surface', '--swatch-frame'];
+const CSS_VARS = ['--swatch-blur', '--swatch-surface', '--swatch-frame'];
+/** "Auto" backing: the page's own color in each region (frame around, surface inside). */
+const AUTO_BACKING_CSS: Record<Region, string> = {
+  topbar: 'var(--swatch-tint-frame, var(--swatch-frame, #fff))',
+  sidebar: 'var(--swatch-tint-frame, var(--swatch-frame, #fff))',
+  headers: 'var(--swatch-tint-surface, var(--swatch-surface, #fff))',
+  grid: 'var(--swatch-tint-surface, var(--swatch-surface, #fff))',
+};
 /** Elements thinner than this are lines and dividers, not panels. */
 const MIN_PANEL_SIZE = 3;
 /** Wait for Google to settle before a full rescan. */
@@ -156,10 +171,13 @@ export class BackgroundPainter {
   private scroller: HTMLElement | null = null;
   private mainRadius = '';
   private surface: RGB = WHITE;
+  /** The page color around the calendar area (top bar, sidebar). */
+  private frame: RGB = WHITE;
   private scheme: Scheme = 'light';
   private layer: HTMLDivElement | null = null;
   private photoEl: HTMLDivElement | null = null;
   private imageEl: HTMLDivElement | null = null;
+  private backingsEl: HTMLDivElement | null = null;
   private plateUnder: HTMLDivElement | null = null;
   private plateOver: HTMLDivElement | null = null;
   private debugEl: HTMLDivElement | null = null;
@@ -212,6 +230,7 @@ export class BackgroundPainter {
     if (this.html.getAttribute('style') === '') this.html.removeAttribute('style');
     for (const id of [LAYER_ID, STYLE_ID, DEBUG_ID]) document.getElementById(id)?.remove();
     this.layer = this.photoEl = this.imageEl = this.plateUnder = this.plateOver = null;
+    this.backingsEl = null;
     this.debugEl = null;
   }
 
@@ -252,7 +271,8 @@ export class BackgroundPainter {
     this.plateUnder = div('swatch-bg-plate swatch-bg-plate-under');
     this.photoEl = div('swatch-bg-photo');
     this.imageEl = div('swatch-bg-image');
-    this.photoEl.append(this.imageEl, div('swatch-bg-veil'));
+    this.backingsEl = div('swatch-bg-backings');
+    this.photoEl.append(this.imageEl, this.backingsEl);
     this.plateOver = div('swatch-bg-plate swatch-bg-plate-over');
     layer.append(this.plateUnder, this.photoEl, this.plateOver);
     this.html.append(layer);
@@ -438,6 +458,7 @@ export class BackgroundPainter {
       this.mainRadius = main ? getComputedStyle(main).borderRadius : '';
       return firstOpaqueBackground(colorSource.parentElement) ?? this.surface;
     });
+    this.frame = frame;
     this.scheme = schemeOf(this.surface);
     setStyle(this.html, '--swatch-surface', cssRgb(this.surface));
     setStyle(this.html, '--swatch-frame', cssRgb(frame));
@@ -523,27 +544,29 @@ export class BackgroundPainter {
     placeBox(plateUnder, plan.plateUnder, this.mainRadius);
     placeBox(plateOver, plan.plateOver);
 
-    let r: Readability = { dim: input.bg.dim, blur: input.bg.blur };
-    if (input.bg.auto) {
-      const display = coverBox(
-        input.image.width,
-        input.image.height,
-        layout.viewport,
-        input.bg.focus,
-      );
-      const include = regionInImage(display, plan.measure.include);
-      const exclude = plan.measure.exclude ? regionInImage(display, plan.measure.exclude) : null;
-      r = autoReadability(
-        regionStats(input.lum, include, exclude),
-        relativeLuminance(this.surface),
+    const { bg } = input;
+    const veils = backingBoxes(plan, layout);
+    let auto: BackingReadout | null = null;
+    if (bg.blurAuto || REGIONS.some((r) => bg.backing[r].auto)) {
+      auto = autoBacking(
+        input.lum,
+        input.image,
+        bg.focus,
+        plan,
+        layout,
+        this.backingLum(bg),
         this.scheme,
       );
       const readout: AutoReadout = {
         imageKey: input.imageKey,
-        placement: input.bg.placement,
-        focus: input.bg.focus,
-        dim: r.dim,
-        blur: r.blur,
+        placement: bg.placement,
+        focus: bg.focus,
+        colors: Object.fromEntries(REGIONS.map((r) => [r, bg.backing[r].color])) as Record<
+          Region,
+          string
+        >,
+        blur: auto.blur,
+        opacity: auto.opacity,
         scheme: this.scheme,
       };
       const key = JSON.stringify(readout);
@@ -552,9 +575,38 @@ export class BackgroundPainter {
         this.onAuto(readout);
       }
     }
-    setStyle(this.html, '--swatch-dim', String(r.dim));
-    setStyle(this.html, '--swatch-blur', `${r.blur}px`);
+    const shown = shownBacking(bg, auto);
+    this.drawBackings(veils, bg, shown.opacity);
+    setStyle(this.html, '--swatch-blur', `${shown.blur}px`);
     return plan;
+  }
+
+  /** Luminance of each region's backing color ('auto' = the page's own color there). */
+  private backingLum(bg: Background): Record<Region, number> {
+    const pageColor = (r: Region) =>
+      r === 'topbar' || r === 'sidebar' ? this.frame : this.surface;
+    return Object.fromEntries(
+      REGIONS.map((r) => {
+        const c = bg.backing[r].color;
+        return [r, relativeLuminance((c !== 'auto' && hexToRgb(c)) || pageColor(r))];
+      }),
+    ) as Record<Region, number>;
+  }
+
+  /** One absolutely placed box per backing piece, reusing the boxes from last time. */
+  private drawBackings(veils: Veil[], bg: Background, opacity: Record<Region, number>): void {
+    const host = this.backingsEl;
+    if (!host) return;
+    while (host.children.length < veils.length) host.append(document.createElement('div'));
+    [...host.children].forEach((child, i) => {
+      const el = child as HTMLDivElement;
+      const v = veils[i];
+      placeBox(el, v?.box ?? null);
+      if (!v) return;
+      const c = bg.backing[v.region].color;
+      setStyle(el, 'background', c === 'auto' ? AUTO_BACKING_CSS[v.region] : c);
+      setStyle(el, 'opacity', String(opacity[v.region]));
+    });
   }
 
   // ---- Debug mode ------------------------------------------------------------------------

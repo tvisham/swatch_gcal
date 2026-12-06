@@ -1,0 +1,48 @@
+/*
+ * Journal: soft paper-like chips with a strip of washi tape across the top and handwritten
+ * titles. Uses fonts already on the computer (Segoe Print on Windows, Bradley Hand on macOS).
+ * Handwritten fonts are tall, so the title shrinks on short chips and falls back to the normal
+ * font on tiny ones (data-swatch-ev says which, see eventStyles.ts) instead of being cut off.
+ */
+[data-swatch-style='journal'] [data-swatch-ev] {
+  background-color: var(--swatch-tone) !important;
+  background-image: repeating-linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--swatch-c) 75%, transparent) 0 7px,
+    color-mix(in srgb, var(--swatch-c) 45%, transparent) 7px 14px
+  ) !important;
+  background-size: 100% 5px !important;
+  background-repeat: no-repeat !important;
+  background-position: top left !important;
+  border-radius: 3px !important;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.12) !important;
+}
+[data-swatch-style='journal'] [data-swatch-ev],
+[data-swatch-style='journal'] [data-swatch-ev] * {
+  color: var(--swatch-tone-ink) !important;
+}
+[data-swatch-style='journal'] [data-swatch-ev]:not([data-swatch-ev='tiny']),
+[data-swatch-style='journal'] [data-swatch-ev]:not([data-swatch-ev='tiny']) * {
+  font-family: 'Segoe Print', 'Bradley Hand', 'Chalkboard SE', 'Comic Sans MS', cursive !important;
+  letter-spacing: 0.01em;
+  line-height: 1.25 !important;
+}
+[data-swatch-style='journal'] [data-swatch-ev='short'],
+[data-swatch-style='journal'] [data-swatch-ev='short'] * {
+  font-size: 11px !important; /* fixed, so nested elements do not shrink again */
+  line-height: 1.1 !important;
+}
+/* Short and tiny chips: a thinner strip, so it does not cover the title. */
+[data-swatch-style='journal'] [data-swatch-ev='short'],
+[data-swatch-style='journal'] [data-swatch-ev='tiny'] {
+  background-size: 100% 3px !important;
+}
+/* Today: circled by hand. */
+[data-swatch-style='journal'] [data-swatch-today] {
+  background-color: transparent !important;
+  box-shadow: inset 0 0 0 2px var(--swatch-accent) !important;
+  border-radius: 55% 45% 50% 48% !important;
+  color: var(--swatch-accent-line) !important;
+  font-family: 'Segoe Print', 'Bradley Hand', 'Chalkboard SE', 'Comic Sans MS', cursive !important;
+  rotate: -4deg;
+}

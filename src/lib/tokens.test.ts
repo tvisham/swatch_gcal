@@ -121,6 +121,17 @@ describe('colors and CSS', () => {
       'rgb(47 93 80 / 0.5)',
     );
   });
+  it('calendar fills carry the event-style variables, from Google’s color when unassigned', () => {
+    const css = buildRecolorCss(
+      [makeToken('cbg', c('#039be5')), makeToken('cbg', c('#d50000'))],
+      mapping,
+      roles,
+      'data-x',
+    );
+    expect(css).toContain('[data-x~="cbg-039be5"] { --swatch-c: #2f5d50; ');
+    expect(css).toContain('[data-x~="cbg-d50000"] { --swatch-c: #d50000; ');
+    expect(css).not.toContain('cbg-d50000"] { background-color');
+  });
   it('builds one !important rule per token, skipping unassigned calendars', () => {
     const css = buildRecolorCss(
       [

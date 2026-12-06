@@ -54,7 +54,6 @@ describe('planPlacement', () => {
       photo: null,
       plateUnder: null,
       plateOver: null,
-      measure: { include: viewport, exclude: null },
     });
   });
 
@@ -64,7 +63,6 @@ describe('planPlacement', () => {
     expect(p.photo).toEqual(main);
     expect(p.plateUnder).toBeNull();
     expect(p.plateOver).toBeNull();
-    expect(p.measure).toEqual({ include: main, exclude: null });
   });
 
   it('Peek: photo only in the time grid; the rest of the calendar area gets a solid plate', () => {
@@ -74,7 +72,6 @@ describe('planPlacement', () => {
     expect(p.photo).toEqual(timeGrid);
     expect(p.plateUnder).toEqual(main);
     expect(p.plateOver).toBeNull();
-    expect(p.measure).toEqual({ include: timeGrid, exclude: null });
   });
 
   it('Frame: photo everywhere except the time grid, which gets a solid plate on top', () => {
@@ -84,7 +81,6 @@ describe('planPlacement', () => {
     expect(p.photo).toBeNull();
     expect(p.plateUnder).toBeNull();
     expect(p.plateOver).toEqual(timeGrid);
-    expect(p.measure).toEqual({ include: viewport, exclude: timeGrid });
   });
 
   it('Peek and Frame are inverses: the photo shows in exactly one of them for any point', () => {

@@ -1,6 +1,7 @@
 /** The theme editor page: background photo (place it, tune readability), colors picked from a picture, and how they land on the calendar. */
 import { useEffect, useRef, useState, type DragEvent } from 'react';
-import { remapToPalette, shuffleColors } from '../lib/assign';
+import { PHOTO_REGIONS, shownBacking } from '../lib/backing';
+import { shuffleColors } from '../lib/assign';
 import type { Focus } from '../lib/cover';
 import { extractColors } from '../lib/extract';
 import {
@@ -10,8 +11,9 @@ import {
   shrinkImageFile,
   type StoredImage,
 } from '../lib/image';
-import type { LumGrid, Readability } from '../lib/readability';
-import { deriveRoles, effectiveRoles, type RoleKind } from '../lib/roles';
+import type { LumGrid } from '../lib/readability';
+import { fromPicture, rebuildPalette } from '../lib/palette';
+import { effectiveRoles, type RoleKind } from '../lib/roles';
 import {
   getActiveTheme,
   getAutoReadout,
@@ -27,16 +29,18 @@ import {
 import type { Scheme } from '../lib/surface';
 import {
   DEFAULT_BACKGROUND,
-  LIMITS,
+  REGIONS,
   type Background,
   type Placement,
+  type Region,
   type Theme,
 } from '../lib/theme';
+import { BackingCard } from './BackingCard';
 import { CalendarColorsCard } from './CalendarColorsCard';
 import { FocusPicker } from './FocusPicker';
 import { PaletteCard, type Extraction } from './PaletteCard';
 import { Preview } from './Preview';
-import { estimateReadability } from './previewLayout';
+import { estimateBacking } from './previewLayout';
 
 const SAVE_DELAY_MS = 300;
 
@@ -210,7 +214,7 @@ export function Options() {
     }
   };
 
-  /** Picks the main colors of a picture and saves them as the palette. */
+  /** Picks the main colors of a picture and builds the palette from them. */
   const extractPalette = async (source: string | Blob, label: string) => {
     if (!theme) return;
     setExtracting(true);
@@ -222,17 +226,15 @@ export function Options() {
       const ms = Math.round(performance.now() - t0);
       if (swatches.length === 0) throw new Error('No colors found. Is the picture see-through?');
       const hexes = swatches.map((s) => s.hex);
-      console.info('[Swatch] palette from', label, 'in', ms, 'ms', hexes);
+      console.info('[Swatch] colors from', label, 'in', ms, 'ms', hexes);
       // Calendars keep their slot (color #2 stays color #2); roles are picked afresh.
-      await saveNow({
-        ...theme,
-        palette: hexes,
-        roles: deriveRoles(hexes),
-        calendarColors: remapToPalette(theme.calendarColors, theme.palette, hexes),
-      });
+      const extracted = swatches.map((s) => ({
+        hex: s.hex,
+        share: Math.round(s.share * 100) / 100,
+      }));
+      await saveNow(fromPicture(theme, extracted));
       setExtraction({
         hexes,
-        shares: swatches.map((s) => s.share),
         source: label,
         thumb: typeof source === 'string' ? null : URL.createObjectURL(source),
         ms,
@@ -315,6 +317,7 @@ export function Options() {
         <Editor
           bg={bg}
           photo={photo}
+          palette={theme.palette}
           readout={readout}
           scheme={scheme}
           busy={busy}
@@ -328,13 +331,30 @@ export function Options() {
 
       <PaletteCard
         palette={theme.palette}
+        extracted={theme.extracted}
         extraction={extraction}
+        mode={theme.harmony}
+        mood={theme.mood}
+        locked={theme.locked}
+        colorblindCheck={theme.colorblindCheck}
         hasBackground={hasPhoto}
         busy={extracting}
         onUseBackground={() => {
           if (photo) void extractPalette(photo.image.dataUrl, 'your background');
         }}
         onUsePicture={(file) => void extractPalette(file, file.name || 'your picture')}
+        onMode={(harmony) => editTheme((t) => rebuildPalette({ ...t, harmony }))}
+        onMood={(mood) => editTheme((t) => rebuildPalette({ ...t, mood }))}
+        onReshuffle={() => editTheme((t) => rebuildPalette({ ...t, variant: t.variant + 1 }))}
+        onToggleLock={(i) =>
+          editTheme((t) => ({
+            ...t,
+            locked: t.locked.includes(i)
+              ? t.locked.filter((x) => x !== i)
+              : [...t.locked, i].sort((a, b) => a - b),
+          }))
+        }
+        onColorblindCheck={(colorblindCheck) => editTheme((t) => ({ ...t, colorblindCheck }))}
       />
 
       <CalendarColorsCard
@@ -370,6 +390,7 @@ export function Options() {
 type EditorProps = {
   bg: Background;
   photo: Photo;
+  palette: string[];
   readout: AutoReadout | null;
   scheme: Scheme;
   busy: boolean;
@@ -383,6 +404,7 @@ type EditorProps = {
 function Editor({
   bg,
   photo,
+  palette,
   readout,
   scheme,
   busy,
@@ -398,15 +420,16 @@ function Editor({
     readout.imageKey === photo.key &&
     readout.placement === bg.placement &&
     readout.scheme === scheme &&
-    sameFocus(readout.focus, bg.focus)
+    sameFocus(readout.focus, bg.focus) &&
+    REGIONS.every((r) => readout.colors?.[r] === bg.backing[r].color)
       ? readout
       : null;
-  const auto: Readability = measured ?? estimateReadability(bg, photo.image, photo.lum, scheme);
-  const shown: Readability = bg.auto ? auto : { dim: bg.dim, blur: bg.blur };
-
-  /** Moving a slider switches auto off and keeps the other value where it was. */
-  const setManual = (patch: Partial<Readability>) =>
-    onEdit({ dim: shown.dim, blur: shown.blur, ...patch, auto: false });
+  const auto = measured ?? estimateBacking(bg, photo.image, photo.lum, scheme);
+  const shown = shownBacking(bg, auto);
+  // The region being edited when regions are edited one by one; it must have photo to back.
+  const [picked, setRegion] = useState<Region>('grid');
+  const visible = PHOTO_REGIONS[bg.placement];
+  const region = visible.includes(picked) ? picked : (visible[0] ?? 'grid');
 
   return (
     <div className="editor" onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
@@ -421,7 +444,13 @@ function Editor({
             ))}
           </div>
         </div>
-        <Preview bg={bg} image={photo.image} shown={shown} scheme={scheme} />
+        <Preview
+          bg={bg}
+          image={photo.image}
+          shown={shown}
+          scheme={scheme}
+          highlight={bg.backingSame ? null : region}
+        />
         <p className="muted small">
           A made-up week to judge the look. Open Google Calendar to see the real thing; it updates
           live.
@@ -467,56 +496,15 @@ function Editor({
           </div>
         </section>
 
-        <section className="card">
-          <h2>Readability</h2>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={bg.auto}
-              onChange={(e) =>
-                onEdit(
-                  e.target.checked
-                    ? { auto: true }
-                    : { dim: auto.dim, blur: auto.blur, auto: false },
-                )
-              }
-            />
-            Pick dim and blur for me
-          </label>
-          {bg.auto && (
-            <p className="muted small">
-              {measured
-                ? `Measured on your open calendar (${scheme} mode).`
-                : 'Estimated. Open Google Calendar to measure the real page.'}
-            </p>
-          )}
-          <label className="slider">
-            <span>
-              Dim <output>{Math.round(shown.dim * 100)}%</output>
-            </span>
-            <input
-              type="range"
-              min={0}
-              max={LIMITS.dimMax}
-              step={0.01}
-              value={shown.dim}
-              onChange={(e) => setManual({ dim: Number(e.target.value) })}
-            />
-          </label>
-          <label className="slider">
-            <span>
-              Blur <output>{shown.blur} px</output>
-            </span>
-            <input
-              type="range"
-              min={0}
-              max={LIMITS.blurMax}
-              step={1}
-              value={shown.blur}
-              onChange={(e) => setManual({ blur: Number(e.target.value) })}
-            />
-          </label>
-        </section>
+        <BackingCard
+          bg={bg}
+          palette={palette}
+          shown={shown}
+          measured={Boolean(measured)}
+          region={region}
+          onRegion={setRegion}
+          onEdit={onEdit}
+        />
       </div>
     </div>
   );

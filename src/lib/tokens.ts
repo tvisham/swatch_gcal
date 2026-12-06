@@ -14,6 +14,7 @@
  */
 import type { Mapping } from './assign';
 import { hexToRgb, readableText, rgbToHex, type RGB, type RGBA } from './color';
+import { eventVars, eventVarsCss } from './eventStyles';
 import { isAccentLike, rehue, type Roles } from './roles';
 import { isSurfaceColor } from './surface';
 
@@ -173,18 +174,28 @@ export function tokenColor(t: Token, mapping: Mapping, roles: Roles): string | n
   }
 }
 
-/** The stylesheet for a set of tokens. `attr` is the data attribute holding the tokens. */
+/**
+ * The stylesheet for a set of tokens. `attr` is the data attribute holding the tokens.
+ * Calendar fills also get the event-style variables (see eventStyles.ts), computed for a page
+ * whose panels are `paper`; calendars without a palette color use Google's own color.
+ */
 export function buildRecolorCss(
   tokens: Iterable<Token>,
   mapping: Mapping,
   roles: Roles,
   attr: string,
+  paper: RGB = { r: 255, g: 255, b: 255 },
 ): string {
   const rules: string[] = [];
+  const varsDone = new Set<string>();
   for (const t of tokens) {
+    const sel = `[${attr}~="${t.name}"]`;
+    if (t.kind === 'cbg' && !varsDone.has(t.name)) {
+      varsDone.add(t.name);
+      rules.push(`${sel} { ${eventVarsCss(eventVars(mapping[t.key] ?? t.key, paper))}; }`);
+    }
     const color = tokenColor(t, mapping, roles);
     if (!color) continue;
-    const sel = `[${attr}~="${t.name}"]`;
     if (t.kind === 'ctx') {
       // Text on a recolored event: the chip and everything in it (titles, times, icons).
       rules.push(`${sel}, ${sel} * { color: ${color} !important; }`);

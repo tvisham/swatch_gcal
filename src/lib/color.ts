@@ -247,3 +247,8 @@ export function readableText(fill: RGB): string {
   const ink = hexToRgb(INK)!;
   return contrastRatio(fill, WHITE) >= contrastRatio(fill, ink) ? '#ffffff' : INK;
 }
+
+/** Contrast of the text Swatch draws on `fill` (white or dark ink, whichever is better). */
+export function textContrast(fill: RGB): number {
+  return Math.max(contrastRatio(fill, WHITE), contrastRatio(fill, hexToRgb(INK)!));
+}

@@ -1,10 +1,18 @@
-/** A miniature, made-up week view showing how the background, placement, dim and blur will look. */
+/** A miniature, made-up week view showing how the background, placement, backing and blur will look. */
+import { backingBoxes, regionBoxes } from '../lib/backing';
 import type { Box } from '../lib/cover';
 import type { StoredImage } from '../lib/image';
-import type { Readability } from '../lib/readability';
 import type { Scheme } from '../lib/surface';
-import type { Background } from '../lib/theme';
-import { BOXES, PAGE_COLORS, VIEW, pct, previewPlan } from './previewLayout';
+import type { Background, Region } from '../lib/theme';
+import {
+  BOXES,
+  PAGE_COLORS,
+  PREVIEW_LAYOUT,
+  VIEW,
+  backingColorOf,
+  pct,
+  previewPlan,
+} from './previewLayout';
 
 const DAYS = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
 const DATES = [6, 7, 8, 9, 10, 11, 12];
@@ -31,9 +39,16 @@ const clipTo = (b: Box | null) =>
 /** CSS length scaled from preview pixels (out of 1440) to the frame's width. */
 const cq = (px: number) => `${(px / VIEW.w) * 100}cqw`;
 
-type Props = { bg: Background; image: StoredImage; shown: Readability; scheme: Scheme };
+type Props = {
+  bg: Background;
+  image: StoredImage;
+  shown: { blur: number; opacity: Record<Region, number> };
+  scheme: Scheme;
+  /** Region to outline (the one being edited). */
+  highlight?: Region | null;
+};
 
-export function Preview({ bg, image, shown, scheme }: Props) {
+export function Preview({ bg, image, shown, scheme, highlight }: Props) {
   const colors = PAGE_COLORS[scheme];
   // Same plan as the real page: where the photo shows, and the solid plates under / over it.
   const plan = previewPlan(bg.placement);
@@ -66,7 +81,17 @@ export function Preview({ bg, image, shown, scheme }: Props) {
               inset: `calc(${cq(shown.blur)} * -2)`,
             }}
           />
-          <div className="pv-veil" style={{ background: colors.surface, opacity: shown.dim }} />
+          {backingBoxes(plan, PREVIEW_LAYOUT).map((v, i) => (
+            <div
+              key={i}
+              className="pv-veil"
+              style={{
+                ...pct(v.box),
+                background: backingColorOf(bg, v.region, scheme),
+                opacity: shown.opacity[v.region],
+              }}
+            />
+          ))}
         </div>
         {plan.plateOver && (
           <div
@@ -75,6 +100,11 @@ export function Preview({ bg, image, shown, scheme }: Props) {
           />
         )}
       </div>
+
+      {highlight &&
+        regionBoxes(PREVIEW_LAYOUT)[highlight].map((b, i) => (
+          <div key={`hl-${i}`} className="pv-highlight" style={pct(b)} aria-hidden="true" />
+        ))}
 
       <div className="pv-header" style={pct({ x: 0, y: 0, w: VIEW.w, h: main.y })}>
         <span className="pv-logo" />

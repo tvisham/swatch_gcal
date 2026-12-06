@@ -39,33 +39,55 @@ export const READABILITY = {
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
+const inside = (r: NormRect, u: number, v: number) =>
+  u >= r.x && u < r.x + r.w && v >= r.y && v < r.y + r.h;
+
 /**
  * Brightness statistics for the part of the luminance grid inside `rect` and outside `exclude`
  * (both as fractions). Frame placement uses `exclude` to skip the time grid, where the photo is hidden.
  */
 export function regionStats(grid: LumGrid, rect: NormRect, exclude?: NormRect | null): RegionStats {
+  return statsOf(grid, [rect], exclude ?? null);
+}
+
+/**
+ * Brightness statistics for the part of the grid inside any of `rects` (and outside `exclude`).
+ * A region like the day headers is several rectangles around the time grid.
+ */
+export function statsOf(
+  grid: LumGrid,
+  rects: NormRect[],
+  exclude: NormRect | null = null,
+): RegionStats {
   const { width: W, height: H, data } = grid;
-  let x0 = clamp(Math.floor(rect.x * W), 0, W);
-  let y0 = clamp(Math.floor(rect.y * H), 0, H);
-  let x1 = clamp(Math.ceil((rect.x + rect.w) * W), 0, W);
-  let y1 = clamp(Math.ceil((rect.y + rect.h) * H), 0, H);
-  if (x1 <= x0 || y1 <= y0) [x0, y0, x1, y1] = [0, 0, W, H];
+  const live = rects.filter((r) => r.w > 0 && r.h > 0);
+  let x0 = W;
+  let y0 = H;
+  let x1 = 0;
+  let y1 = 0;
+  for (const r of live) {
+    x0 = Math.min(x0, clamp(Math.floor(r.x * W), 0, W));
+    y0 = Math.min(y0, clamp(Math.floor(r.y * H), 0, H));
+    x1 = Math.max(x1, clamp(Math.ceil((r.x + r.w) * W), 0, W));
+    y1 = Math.max(y1, clamp(Math.ceil((r.y + r.h) * H), 0, H));
+  }
+  // Rectangles smaller than one grid cell still sample the cell they sit in.
+  const all = live.length === 0 || x1 <= x0 || y1 <= y0;
+  if (all) [x0, y0, x1, y1] = [0, 0, W, H];
 
   const hist = new Uint32Array(256);
   let n = 0;
   let sum = 0;
   let sumSq = 0;
-  const excluded = (x: number, y: number) => {
-    if (!exclude) return false;
+  const wanted = (x: number, y: number) => {
     const u = (x + 0.5) / W;
-    const w = (y + 0.5) / H;
-    return (
-      u >= exclude.x && u < exclude.x + exclude.w && w >= exclude.y && w < exclude.y + exclude.h
-    );
+    const v = (y + 0.5) / H;
+    if (exclude && inside(exclude, u, v)) return false;
+    return all || live.length === 1 || live.some((r) => inside(r, u, v));
   };
   for (let y = y0; y < y1; y++) {
     for (let x = x0; x < x1; x++) {
-      if (excluded(x, y)) continue;
+      if (!wanted(x, y)) continue;
       const v = linearToSrgb(clamp(data[y * W + x], 0, 1));
       hist[Math.round(v * 255)]++;
       sum += v;
@@ -93,24 +115,28 @@ export function regionStats(grid: LumGrid, rect: NormRect, exclude?: NormRect | 
   };
 }
 
-/**
- * Dim and blur for a photo region.
- * - Blur grows with how busy the region is (brightness spread).
- * - Dim is the smallest veil of `surfaceLum` color that brings the worst part of the photo
- *   (darkest 10% in light mode, brightest 10% in dark mode) to readable brightness.
- *   Blur evens the photo out, so the more blur, the closer the worst part gets to the average.
- */
-export function autoReadability(
-  stats: RegionStats,
-  surfaceLum: number,
-  scheme: Scheme,
-): Readability {
+/** Blur for a photo region: grows with how busy it is (brightness spread). */
+export function autoBlur(stats: RegionStats): number {
   const R = READABILITY;
-  let blur = clamp(Math.round(stats.std * R.blurPerStd), 0, R.maxBlur);
-  if (blur < R.minUsefulBlur) blur = 0;
-  const smoothing = (blur / R.maxBlur) * 0.75;
+  const blur = clamp(Math.round(stats.std * R.blurPerStd), 0, R.maxBlur);
+  return blur < R.minUsefulBlur ? 0 : blur;
+}
 
-  const vb = linearToSrgb(surfaceLum);
+/**
+ * The smallest opacity of a backing with luminance `backingLum` that brings the worst part of
+ * the photo (darkest 10% in light mode, brightest 10% in dark mode) to readable brightness for
+ * the page's text. Blur evens the photo out, so the more blur, the closer the worst part gets to
+ * the average.
+ */
+export function autoOpacity(
+  stats: RegionStats,
+  backingLum: number,
+  scheme: Scheme,
+  blur: number,
+): number {
+  const R = READABILITY;
+  const smoothing = (blur / R.maxBlur) * 0.75;
+  const vb = linearToSrgb(backingLum);
   let a: number;
   if (scheme === 'light') {
     const worst = stats.p10 + (stats.mean - stats.p10) * smoothing;
@@ -126,6 +152,21 @@ export function autoReadability(
     else a = (worst - vt) / (worst - vb);
   }
   // Round up so the result never lands just short of the target.
-  const dim = clamp(Math.ceil(a * 100) / 100, R.minDim, R.maxDim);
-  return { dim, blur };
+  return clamp(Math.ceil(a * 100) / 100, R.minDim, R.maxDim);
+}
+
+/**
+ * Dim and blur for a photo region.
+ * - Blur grows with how busy the region is (brightness spread).
+ * - Dim is the smallest veil of `surfaceLum` color that brings the worst part of the photo
+ *   (darkest 10% in light mode, brightest 10% in dark mode) to readable brightness.
+ *   Blur evens the photo out, so the more blur, the closer the worst part gets to the average.
+ */
+export function autoReadability(
+  stats: RegionStats,
+  surfaceLum: number,
+  scheme: Scheme,
+): Readability {
+  const blur = autoBlur(stats);
+  return { dim: autoOpacity(stats, surfaceLum, scheme, blur), blur };
 }

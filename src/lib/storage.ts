@@ -7,7 +7,7 @@
  */
 import { isStoredImage, type StoredImage } from './image';
 import type { Scheme } from './surface';
-import { normalizeTheme, type Placement, type Theme } from './theme';
+import { normalizeTheme, type Placement, type Region, type Theme } from './theme';
 
 export const KEYS = {
   activeTheme: 'activeTheme',
@@ -64,20 +64,25 @@ export async function removeImage(key: string): Promise<void> {
   await chrome.storage.local.remove(key);
 }
 
-/** Dim and blur that auto readability chose on the open calendar, and for which settings. */
+/** What auto readability picked on the open calendar, and for which settings. */
 export type AutoReadout = {
   imageKey: string;
   placement: Placement;
   focus: [number, number];
-  dim: number;
+  /** Backing colors per region, since auto opacity depends on them. */
+  colors: Record<Region, string>;
   blur: number;
+  /** Auto backing opacity per region. */
+  opacity: Record<Region, number>;
   scheme: Scheme;
 };
 
 export async function getAutoReadout(): Promise<AutoReadout | null> {
   const r = await chrome.storage.local.get(KEYS.bgAuto);
   const v = r[KEYS.bgAuto] as AutoReadout | undefined;
-  return v && typeof v.imageKey === 'string' && typeof v.dim === 'number' ? v : null;
+  return v && typeof v.imageKey === 'string' && typeof v.opacity === 'object' && v.opacity
+    ? v
+    : null;
 }
 
 export async function setAutoReadout(readout: AutoReadout): Promise<void> {

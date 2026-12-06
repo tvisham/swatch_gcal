@@ -4,32 +4,43 @@ import type { Focus } from './cover';
 export const PLACEMENTS = ['grid', 'page', 'peek', 'frame'] as const;
 export const HARMONY_MODES = ['match', 'analogous', 'complementary', 'triadic'] as const;
 export const MOODS = ['vivid', 'muted', 'pastel', 'dark'] as const;
-export const EVENT_STYLES = [
-  'default',
-  'pill',
-  'outline',
-  'frosted',
-  'sticker',
-  'journal',
-] as const;
+export const EVENT_STYLES = ['default', 'pill', 'outline', 'frosted', 'journal'] as const;
+
+/** Parts of the page that get their own backing (see backing.ts for where each one is). */
+export const REGIONS = ['topbar', 'sidebar', 'headers', 'grid'] as const;
 
 export type Placement = (typeof PLACEMENTS)[number];
+export type Region = (typeof REGIONS)[number];
 export type HarmonyMode = (typeof HARMONY_MODES)[number];
 export type Mood = (typeof MOODS)[number];
 export type EventStyle = (typeof EVENT_STYLES)[number];
+
+/**
+ * A layer between the photo and the page in one region, so text stays readable there.
+ * `color` is 'auto' (the page's own light or dark color) or a hex color.
+ */
+export type Backing = {
+  color: 'auto' | string;
+  /** 0 = the photo shows fully, 1 = solid. */
+  opacity: number;
+  /** When true the content script picks the opacity for 4.5:1 text contrast. */
+  auto: boolean;
+};
 
 export type Background = {
   /** Key of the photo in chrome.storage.local (`bg:<id>`). */
   imageKey?: string;
   /** Point of the photo kept in view, as fractions [x, y]. */
   focus: Focus;
-  /** Opacity (0–1) of the page-colored veil over the photo. */
-  dim: number;
+  /** Backing per region (only regions where the placement shows the photo use theirs). */
+  backing: Record<Region, Backing>;
+  /** "Same for all regions": the editor edits all four together. */
+  backingSame: boolean;
   /** Blur in CSS pixels. */
   blur: number;
+  /** When true the content script picks the blur from how busy the photo is. */
+  blurAuto: boolean;
   placement: Placement;
-  /** When true the content script measures the photo and picks dim and blur itself. */
-  auto: boolean;
 };
 
 export type Theme = {
@@ -37,22 +48,37 @@ export type Theme = {
   background: Background | null;
   harmony: HarmonyMode;
   mood: Mood;
-  /** Hex colors, 5–8 once Phase 2 fills it in. */
+  /** The picture's main colors (biggest area first): what the harmony engine starts from. */
+  extracted: { hex: string; share: number }[];
+  /** Hex colors, 5–8: the harmony engine's output (or the extracted colors before Phase 4). */
   palette: string[];
+  /** Palette slots kept when the mode, mood or reshuffle changes the rest. */
+  locked: number[];
+  /** Reshuffle number: 0 is the plain palette, others are reshuffled versions. */
+  variant: number;
+  /** Warn about colors that look alike with a color vision deficiency. */
+  colorblindCheck: boolean;
   roles: { tint: string; surface: string; accent: string };
   /** Google's color -> palette color. */
   calendarColors: Record<string, string>;
   eventStyle: EventStyle;
 };
 
-export const LIMITS = { dimMax: 0.95, blurMax: 20 } as const;
+export const LIMITS = { blurMax: 20 } as const;
+
+export const DEFAULT_BACKING: Backing = { color: 'auto', opacity: 0.35, auto: true };
+
+/** The same backing in every region. */
+export const backingForAll = (b: Backing): Record<Region, Backing> =>
+  Object.fromEntries(REGIONS.map((r) => [r, { ...b }])) as Record<Region, Backing>;
 
 export const DEFAULT_BACKGROUND: Background = {
   focus: [0.5, 0.5],
-  dim: 0.35,
+  backing: backingForAll(DEFAULT_BACKING),
+  backingSame: true,
   blur: 4,
+  blurAuto: true,
   placement: 'grid',
-  auto: true,
 };
 
 export const DEFAULT_THEME: Theme = {
@@ -60,7 +86,11 @@ export const DEFAULT_THEME: Theme = {
   background: null,
   harmony: 'match',
   mood: 'vivid',
+  extracted: [],
   palette: [],
+  locked: [],
+  variant: 0,
+  colorblindCheck: false,
   roles: { tint: '#ffffff', surface: '#ffffff', accent: '#1a73e8' },
   calendarColors: {},
   eventStyle: 'default',
@@ -76,16 +106,36 @@ const oneOf = <T extends string>(v: unknown, options: readonly T[], fallback: T)
 const hex = (v: unknown, fallback: string) =>
   typeof v === 'string' && HEX.test(v) ? v.toLowerCase() : fallback;
 
+function normalizeBacking(raw: unknown, fallback: Backing): Backing {
+  if (!isObj(raw)) return { ...fallback };
+  return {
+    color: raw.color === 'auto' ? 'auto' : hex(raw.color, fallback.color),
+    opacity: num(raw.opacity, 0, 1, fallback.opacity),
+    auto: typeof raw.auto === 'boolean' ? raw.auto : fallback.auto,
+  };
+}
+
 export function normalizeBackground(raw: unknown): Background | null {
   if (!isObj(raw)) return null;
   const d = DEFAULT_BACKGROUND;
   const f = Array.isArray(raw.focus) ? raw.focus : [];
+  // Themes saved before per-region backing had one `dim` (and one `auto` for dim and blur).
+  const oldAuto = typeof raw.auto === 'boolean' ? raw.auto : undefined;
+  const fallback: Backing = {
+    color: 'auto',
+    opacity: num(raw.dim, 0, 1, DEFAULT_BACKING.opacity),
+    auto: oldAuto ?? DEFAULT_BACKING.auto,
+  };
+  const backingRaw = isObj(raw.backing) ? raw.backing : {};
   const bg: Background = {
     focus: [num(f[0], 0, 1, d.focus[0]), num(f[1], 0, 1, d.focus[1])],
-    dim: num(raw.dim, 0, LIMITS.dimMax, d.dim),
+    backing: Object.fromEntries(
+      REGIONS.map((r) => [r, normalizeBacking(backingRaw[r], fallback)]),
+    ) as Record<Region, Backing>,
+    backingSame: typeof raw.backingSame === 'boolean' ? raw.backingSame : d.backingSame,
     blur: num(raw.blur, 0, LIMITS.blurMax, d.blur),
+    blurAuto: typeof raw.blurAuto === 'boolean' ? raw.blurAuto : (oldAuto ?? d.blurAuto),
     placement: oneOf(raw.placement, PLACEMENTS, d.placement),
-    auto: typeof raw.auto === 'boolean' ? raw.auto : d.auto,
   };
   if (typeof raw.imageKey === 'string' && raw.imageKey.startsWith('bg:'))
     bg.imageKey = raw.imageKey;
@@ -109,6 +159,22 @@ export function normalizeTheme(raw: unknown): Theme {
     background: normalizeBackground(raw.background),
     harmony: oneOf(raw.harmony, HARMONY_MODES, d.harmony),
     mood: oneOf(raw.mood, MOODS, d.mood),
+    extracted: Array.isArray(raw.extracted)
+      ? raw.extracted
+          .filter(
+            (e): e is { hex: string; share: number } =>
+              isObj(e) && typeof e.hex === 'string' && HEX.test(e.hex),
+          )
+          .slice(0, 8)
+          .map((e) => ({ hex: e.hex.toLowerCase(), share: num(e.share, 0, 1, 0) }))
+      : [],
+    locked: Array.isArray(raw.locked)
+      ? [
+          ...new Set(raw.locked.filter((i): i is number => Number.isInteger(i) && i >= 0 && i < 8)),
+        ].sort((a, b) => a - b)
+      : [],
+    variant: Number.isInteger(raw.variant) ? num(raw.variant, 0, 0xffffff, 0) : 0,
+    colorblindCheck: raw.colorblindCheck === true,
     palette: Array.isArray(raw.palette)
       ? raw.palette
           .filter((c): c is string => typeof c === 'string' && HEX.test(c))

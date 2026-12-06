@@ -2,13 +2,14 @@
  * A stand-in Google Calendar layout (1440 × 900) used by the preview, and to estimate auto
  * readability before an open calendar tab reports the real values.
  */
+import { autoBacking, type BackingReadout } from '../lib/backing';
 import { hexToRgb, relativeLuminance } from '../lib/color';
-import { coverBox, regionInImage, type Box } from '../lib/cover';
+import type { Box } from '../lib/cover';
 import type { StoredImage } from '../lib/image';
 import { planPlacement, type PageLayout, type PlacementPlan } from '../lib/placement';
-import { autoReadability, regionStats, type LumGrid, type Readability } from '../lib/readability';
+import type { LumGrid } from '../lib/readability';
 import type { Scheme } from '../lib/surface';
-import type { Background, Placement } from '../lib/theme';
+import { REGIONS, type Background, type Placement, type Region } from '../lib/theme';
 
 export const VIEW = { w: 1440, h: 900 } as const;
 const SIDEBAR_W = 256;
@@ -69,16 +70,27 @@ export const PAGE_COLORS = {
   },
 } as const;
 
-export function estimateReadability(
+/** The page's own color in a region: the frame around the calendar, the surface inside it. */
+export function pageColorOf(region: Region, scheme: Scheme): string {
+  const c = PAGE_COLORS[scheme];
+  return region === 'topbar' || region === 'sidebar' ? c.frame : c.surface;
+}
+
+/** A region's backing color as drawn ('auto' = the page's own color there). */
+export function backingColorOf(bg: Background, region: Region, scheme: Scheme): string {
+  const c = bg.backing[region].color;
+  return c === 'auto' ? pageColorOf(region, scheme) : c;
+}
+
+/** Auto readability on the stand-in layout, until an open calendar tab reports the real values. */
+export function estimateBacking(
   bg: Background,
   image: StoredImage,
   lum: LumGrid,
   scheme: Scheme,
-): Readability {
-  const display = coverBox(image.width, image.height, BOXES.page, bg.focus);
-  const { measure } = previewPlan(bg.placement);
-  const exclude = measure.exclude ? regionInImage(display, measure.exclude) : null;
-  const stats = regionStats(lum, regionInImage(display, measure.include), exclude);
-  const surfaceLum = relativeLuminance(hexToRgb(PAGE_COLORS[scheme].surface)!);
-  return autoReadability(stats, surfaceLum, scheme);
+): BackingReadout {
+  const lums = Object.fromEntries(
+    REGIONS.map((r) => [r, relativeLuminance(hexToRgb(backingColorOf(bg, r, scheme))!)]),
+  ) as Record<Region, number>;
+  return autoBacking(lum, image, bg.focus, previewPlan(bg.placement), PREVIEW_LAYOUT, lums, scheme);
 }

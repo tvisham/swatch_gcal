@@ -62,3 +62,93 @@ body {
   opacity: 0.5;
   cursor: default;
 }
+
+.popup {
+  width: 340px;
+}
+
+.popup h2 {
+  margin: 16px 0 8px;
+  font-size: 13px;
+}
+
+.popup .muted {
+  margin-top: 6px;
+  color: #5f6368;
+  font-size: 12px;
+}
+
+/* ---- Event style picker ---- */
+.styles {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.popup .style-tile {
+  margin: 0;
+  width: auto;
+  display: grid;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 12px;
+  border: 1px solid #e3e1dc;
+  background: #fff;
+  color: #1f1f1f;
+  font-size: 12px;
+  text-align: left;
+}
+
+.popup .style-tile[aria-checked='true'] {
+  border-color: #2f5d50;
+  box-shadow: 0 0 0 1px #2f5d50;
+}
+
+.style-preview {
+  position: relative;
+  display: grid;
+  gap: 4px;
+  padding: 6px 6px 6px 30px;
+  border-radius: 8px;
+  background: #fff;
+  border: 1px solid #eeece7;
+  font-family: system-ui, sans-serif;
+}
+
+/* A plain Google-like chip; the event styles restyle it like the real ones. */
+.pv-ev {
+  display: grid;
+  padding: 3px 6px 3px 7px;
+  border-radius: 4px;
+  background-color: var(--swatch-c);
+  color: var(--swatch-ink);
+  font-size: 10px;
+  line-height: 1.2;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.pv-ev small {
+  font-size: 9px;
+  opacity: 0.85;
+}
+
+.pv-today {
+  position: absolute;
+  left: 5px;
+  top: 6px;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background-color: var(--swatch-accent);
+  color: var(--swatch-accent-ink);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.style-name {
+  padding: 0 2px;
+  font-weight: 500;
+}
