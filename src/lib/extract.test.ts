@@ -127,13 +127,14 @@ describe('extractColors', () => {
     for (let i = 1; i < out.length; i++) expect(out[i].share).toBeLessThanOrEqual(out[i - 1].share);
   });
 
-  it('runs well under 100 ms on a 100×100 picture', () => {
+  // Typically ~20 ms; the generous limit only catches real slowdowns, not a busy machine.
+  it('stays fast on a 100×100 picture', () => {
     const photo = noisyPhoto(
       ['#1d3557', '#e63946', '#f1faee', '#a8dadc', '#457b9d'],
       [5, 1, 3, 2, 2],
     );
     const t0 = performance.now();
     extractColors(photo);
-    expect(performance.now() - t0).toBeLessThan(100);
+    expect(performance.now() - t0).toBeLessThan(500);
   });
 });

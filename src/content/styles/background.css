@@ -1,7 +1,7 @@
 /* Background layer for the Swatch content script. Loaded as text and injected as one <style>. */
 
 html[data-swatch-bg] {
-  background: var(--swatch-frame, #fff) !important;
+  background: var(--swatch-tint-frame, var(--swatch-frame, #fff)) !important;
 }
 
 /* Page surfaces (and the containers above the themed area) become see-through. */
@@ -42,7 +42,7 @@ html[data-swatch-bg] [data-swatch-clear] {
 .swatch-bg-photo > .swatch-bg-veil {
   position: absolute;
   inset: 0;
-  background: var(--swatch-surface, #fff);
+  background: var(--swatch-tint-surface, var(--swatch-surface, #fff));
   opacity: var(--swatch-dim, 0.35);
   transition: opacity 0.2s ease;
 }
@@ -50,7 +50,7 @@ html[data-swatch-bg] [data-swatch-clear] {
 /* Solid blocks in the page's own color: under the photo (Peek) or over it (Frame). */
 #swatch-bg-layer > .swatch-bg-plate {
   position: absolute;
-  background: var(--swatch-surface, #fff);
+  background: var(--swatch-tint-surface, var(--swatch-surface, #fff));
 }
 
 #swatch-bg-layer > .swatch-bg-plate[hidden] {

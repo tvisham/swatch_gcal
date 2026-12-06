@@ -34,7 +34,8 @@ export function assignColors(seen: SeenColor[], palette: string[], existing: Map
   return out;
 }
 
-const sameMapping = (a: Mapping, b: Mapping) => {
+/** True when both map the same Google colors to the same palette colors. */
+export const sameMapping = (a: Mapping, b: Mapping) => {
   const ka = Object.keys(a);
   return ka.length === Object.keys(b).length && ka.every((k) => a[k] === b[k]);
 };
@@ -70,7 +71,11 @@ export function shuffleColors(
  * gets the new palette's color #2. Calendars whose slot no longer exists are dropped (and get
  * reassigned when next seen).
  */
-export function remapToPalette(mapping: Mapping, oldPalette: string[], newPalette: string[]): Mapping {
+export function remapToPalette(
+  mapping: Mapping,
+  oldPalette: string[],
+  newPalette: string[],
+): Mapping {
   const out: Mapping = {};
   for (const [k, v] of Object.entries(mapping)) {
     const i = oldPalette.indexOf(v);

@@ -62,7 +62,9 @@ describe('shuffleColors', () => {
     for (const v of Object.values(out)) expect(palette).toContain(v);
   });
   it('is repeatable for a seed', () => {
-    expect(shuffleColors(keys, palette, current, 3)).toEqual(shuffleColors(keys, palette, current, 3));
+    expect(shuffleColors(keys, palette, current, 3)).toEqual(
+      shuffleColors(keys, palette, current, 3),
+    );
   });
   it('keeps other calendars it was not asked about', () => {
     const out = shuffleColors(['#d50000'], palette, { ...current, '#zz': '#aa0000' }, 1);

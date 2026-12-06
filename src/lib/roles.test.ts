@@ -8,7 +8,7 @@ const lch = (c: RGB) => rgbToLch(c);
 
 describe('isAccentLike', () => {
   it.each(['#1a73e8', '#0b57d0', '#d3e3fd', '#e8f0fe', '#a8c7fa', '#c2e7ff'])(
-    "Google UI blue %s is an accent",
+    'Google UI blue %s is an accent',
     (hex) => expect(isAccentLike(rgb(hex))).toBe(true),
   );
   it.each(['#ffffff', '#f8fafd', '#1f1f1f', '#d50000', '#33b679', '#f6bf26'])(
@@ -23,7 +23,11 @@ describe('isAccentLike', () => {
 describe('deriveRoles', () => {
   const palette = ['#e9e4d8', '#2f5d50', '#c8553d', '#f6f1e7', '#7a8b99'];
   it('tint = dominant, surface = lightest, accent = most colorful mid-tone', () => {
-    expect(deriveRoles(palette)).toEqual({ tint: '#e9e4d8', surface: '#f6f1e7', accent: '#c8553d' });
+    expect(deriveRoles(palette)).toEqual({
+      tint: '#e9e4d8',
+      surface: '#f6f1e7',
+      accent: '#c8553d',
+    });
   });
   it('an empty palette keeps Google-like defaults', () => {
     expect(deriveRoles([])).toEqual(DEFAULT_THEME.roles);
@@ -58,6 +62,9 @@ describe('rehue', () => {
     expect(rgbToHex(rehue(rgb('#ffffff'), '#2f5d50', 'surface'))).not.toBe('#ffffff');
   });
   it('works in dark mode: dark surfaces stay dark', () => {
-    expect(lch(rehue(rgb('#1e1f20'), '#2f5d50', 'surface')).L).toBeCloseTo(lch(rgb('#1e1f20')).L, 0);
+    expect(lch(rehue(rgb('#1e1f20'), '#2f5d50', 'surface')).L).toBeCloseTo(
+      lch(rgb('#1e1f20')).L,
+      0,
+    );
   });
 });

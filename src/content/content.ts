@@ -1,20 +1,80 @@
-/** Content script for calendar.google.com: reads the active theme and paints it onto the page, live. */
+/**
+ * Content script for calendar.google.com: reads the active theme and paints it onto the page,
+ * live. The background painter draws the photo; the recolorer applies the palette and roles;
+ * the panel offers drag-to-reassign, Shuffle and the on/off switch.
+ */
 import { BackgroundPainter } from './background';
+import { Panel } from './panel';
+import { Recolorer } from './recolor';
+import { assignColors, byBusiest, sameMapping, shuffleColors, type SeenColor } from '../lib/assign';
 import { lumGridFromDataUrl, type StoredImage } from '../lib/image';
 import type { LumGrid } from '../lib/readability';
-import { getActiveTheme, loadImage, onStorageChange, setAutoReadout } from '../lib/storage';
+import { effectiveRoles } from '../lib/roles';
+import {
+  getActiveTheme,
+  getEnabled,
+  loadImage,
+  onStorageChange,
+  patchActiveTheme,
+  setAutoReadout,
+  setEnabled,
+} from '../lib/storage';
+import type { Theme } from '../lib/theme';
 
 const LOG = '[Swatch]';
 
 /** False once the extension is reloaded or removed and this copy of the script is orphaned. */
 const isAlive = () => Boolean(chrome.runtime?.id);
 
+const warn = (what: string) => (err: unknown) => {
+  if (isAlive()) console.warn(LOG, what, err);
+};
+
+let theme: Theme | null = null;
+let enabled = true;
+/** Calendar colors on the page, as last reported by the recolorer. */
+let seen: SeenColor[] = [];
+
 const painter = new BackgroundPainter((readout) => {
   if (isAlive()) setAutoReadout(readout).catch(() => {});
 }, isAlive);
 
+/** New calendar colors on the page get a palette color, and that choice is saved. */
+const recolor = new Recolorer((now) => {
+  seen = now;
+  if (!enabled || !theme?.palette.length) return;
+  const next = assignColors(seen, theme.palette, theme.calendarColors);
+  if (sameMapping(next, theme.calendarColors)) return;
+  patchActiveTheme((t) => ({
+    ...t,
+    calendarColors: assignColors(seen, t.palette, t.calendarColors),
+  })).catch(warn('could not save color assignments'));
+}, isAlive);
+
+const panel = new Panel({
+  onAssign: (key, hex) => {
+    patchActiveTheme((t) => ({ ...t, calendarColors: { ...t.calendarColors, [key]: hex } })).catch(
+      warn('could not save the new color'),
+    );
+  },
+  onShuffle: () => {
+    patchActiveTheme((t) => {
+      // Calendars on screen (busiest first), then any others already assigned.
+      const keys = [
+        ...new Set([...byBusiest(seen).map((s) => s.key), ...Object.keys(t.calendarColors)]),
+      ];
+      return { ...t, calendarColors: shuffleColors(keys, t.palette, t.calendarColors) };
+    }).catch(warn('could not shuffle'));
+  },
+  onToggle: () => {
+    setEnabled(!enabled).catch(warn('could not switch the theme'));
+  },
+});
+
 /** The decoded photo, kept so slider moves do not reload it. Photo keys never change content. */
 let photo: { key: string; image: StoredImage; lum: LumGrid } | null = null;
+/** What the background looked like last time, to know when the recolorer must rescan. */
+let paintedAs = '';
 let generation = 0;
 
 async function loadPhoto(key: string) {
@@ -29,21 +89,42 @@ async function loadPhoto(key: string) {
 async function apply(): Promise<void> {
   const gen = ++generation;
   try {
-    const { background: bg } = await getActiveTheme();
-    const loaded = bg?.imageKey ? await loadPhoto(bg.imageKey) : null;
+    const [t, on] = await Promise.all([getActiveTheme(), getEnabled()]);
+    const bg = t.background;
+    const loaded = on && bg?.imageKey ? await loadPhoto(bg.imageKey) : null;
     if (gen !== generation) return; // a newer change arrived while we were loading
-    if (!bg || !loaded) {
+    theme = t;
+    enabled = on;
+    panel.update({ palette: t.palette, enabled: on });
+
+    if (!on) {
+      // "Back to Google default": remove everything from the page; the theme stays saved.
       painter.clear();
+      recolor.clear();
+      paintedAs = '';
       return;
     }
-    painter.paint({ bg, imageKey: loaded.key, image: loaded.image, lum: loaded.lum });
+
+    if (bg && loaded)
+      painter.paint({ bg, imageKey: loaded.key, image: loaded.image, lum: loaded.lum });
+    else painter.clear();
+
+    if (t.palette.length) {
+      recolor.apply({ palette: t.palette, mapping: t.calendarColors, roles: effectiveRoles(t) });
+      // Showing, hiding or moving the background changes which panels are see-through.
+      const now = bg && loaded ? `${loaded.key}|${bg.placement}` : 'none';
+      if (paintedAs && now !== paintedAs) recolor.rescan();
+      paintedAs = now;
+    } else {
+      recolor.clear();
+    }
   } catch (err) {
-    if (isAlive()) console.warn(LOG, 'could not apply the theme', err);
+    warn('could not apply the theme')(err);
   }
 }
 
 console.info(`${LOG} content script loaded on ${location.hostname}`);
 onStorageChange((kind) => {
-  if (kind.theme || kind.image) void apply();
+  if (kind.theme || kind.enabled || kind.image) void apply();
 });
 void apply();

@@ -47,3 +47,18 @@ body {
   border-radius: 50%;
   border: 1px solid rgb(0 0 0 / 0.1);
 }
+
+.actions {
+  display: grid;
+}
+
+.popup button.secondary {
+  background: #fff;
+  color: #1f1f1f;
+  border: 1px solid #dadce0;
+}
+
+.popup button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

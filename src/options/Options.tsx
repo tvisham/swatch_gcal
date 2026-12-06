@@ -1,5 +1,6 @@
-/** The theme editor page: background photo (place it, tune readability) and colors picked from a picture. */
+/** The theme editor page: background photo (place it, tune readability), colors picked from a picture, and how they land on the calendar. */
 import { useEffect, useRef, useState, type DragEvent } from 'react';
+import { remapToPalette, shuffleColors } from '../lib/assign';
 import type { Focus } from '../lib/cover';
 import { extractColors } from '../lib/extract';
 import {
@@ -10,14 +11,17 @@ import {
   type StoredImage,
 } from '../lib/image';
 import type { LumGrid, Readability } from '../lib/readability';
+import { deriveRoles, effectiveRoles, type RoleKind } from '../lib/roles';
 import {
   getActiveTheme,
   getAutoReadout,
+  getEnabled,
   loadImage,
   onStorageChange,
   removeImage,
   saveImage,
   setActiveTheme,
+  setEnabled,
   type AutoReadout,
 } from '../lib/storage';
 import type { Scheme } from '../lib/surface';
@@ -28,6 +32,7 @@ import {
   type Placement,
   type Theme,
 } from '../lib/theme';
+import { CalendarColorsCard } from './CalendarColorsCard';
 import { FocusPicker } from './FocusPicker';
 import { PaletteCard, type Extraction } from './PaletteCard';
 import { Preview } from './Preview';
@@ -69,6 +74,7 @@ export function Options() {
   const [dragging, setDragging] = useState(false);
   const [extraction, setExtraction] = useState<Extraction | null>(null);
   const [extracting, setExtracting] = useState(false);
+  const [enabled, setEnabledState] = useState(true);
   const fileInput = useRef<HTMLInputElement>(null);
   /** Set when the user edits; the save effect only writes edited themes. */
   const dirty = useRef(false);
@@ -81,14 +87,30 @@ export function Options() {
       const t = await getActiveTheme();
       const p = t.background?.imageKey ? await loadPhoto(t.background.imageKey) : null;
       const r = await getAutoReadout();
+      const on = await getEnabled();
       if (cancelled) return;
       setTheme(t);
+      setEnabledState(on);
       setPhoto(p);
       setReadout(r);
       if (r) setScheme(r.scheme);
     })().catch((e) => setError(`Could not load your theme: ${errorText(e)}`));
     const off = onStorageChange((kind) => {
       if (kind.auto) getAutoReadout().then(setReadout, () => {});
+      if (kind.enabled) getEnabled().then(setEnabledState, () => {});
+      // The calendar page saves color assignments (new calendars, drag and drop, Shuffle).
+      // Take those in without touching edits made here.
+      if (kind.theme) {
+        getActiveTheme().then(
+          (fresh) =>
+            setTheme((t) =>
+              t && t.palette.join() === fresh.palette.join()
+                ? { ...t, calendarColors: fresh.calendarColors }
+                : t,
+            ),
+          () => {},
+        );
+      }
     });
     return () => {
       cancelled = true;
@@ -126,6 +148,13 @@ export function Options() {
     window.addEventListener('pagehide', flush);
     return () => window.removeEventListener('pagehide', flush);
   }, []);
+
+  /** An edit to the theme, saved shortly after. */
+  const editTheme = (fn: (t: Theme) => Theme) => {
+    dirty.current = true;
+    setStatus('Saving…');
+    setTheme((t) => (t ? fn(t) : t));
+  };
 
   const editBackground = (patch: Partial<Background>) => {
     dirty.current = true;
@@ -194,7 +223,13 @@ export function Options() {
       if (swatches.length === 0) throw new Error('No colors found. Is the picture see-through?');
       const hexes = swatches.map((s) => s.hex);
       console.info('[Swatch] palette from', label, 'in', ms, 'ms', hexes);
-      await saveNow({ ...theme, palette: hexes });
+      // Calendars keep their slot (color #2 stays color #2); roles are picked afresh.
+      await saveNow({
+        ...theme,
+        palette: hexes,
+        roles: deriveRoles(hexes),
+        calendarColors: remapToPalette(theme.calendarColors, theme.palette, hexes),
+      });
       setExtraction({
         hexes,
         shares: swatches.map((s) => s.share),
@@ -300,6 +335,33 @@ export function Options() {
           if (photo) void extractPalette(photo.image.dataUrl, 'your background');
         }}
         onUsePicture={(file) => void extractPalette(file, file.name || 'your picture')}
+      />
+
+      <CalendarColorsCard
+        palette={theme.palette}
+        roles={effectiveRoles(theme)}
+        mapping={theme.calendarColors}
+        enabled={enabled}
+        onEnabled={(on) => {
+          setEnabledState(on);
+          setEnabled(on).catch((e) => setError(`Could not switch the theme: ${errorText(e)}`));
+        }}
+        onRole={(kind: RoleKind, hex) =>
+          editTheme((t) => ({ ...t, roles: { ...effectiveRoles(t), [kind]: hex } }))
+        }
+        onAssign={(key, hex) =>
+          editTheme((t) => ({ ...t, calendarColors: { ...t.calendarColors, [key]: hex } }))
+        }
+        onShuffle={() =>
+          editTheme((t) => ({
+            ...t,
+            calendarColors: shuffleColors(
+              Object.keys(t.calendarColors),
+              t.palette,
+              t.calendarColors,
+            ),
+          }))
+        }
       />
     </main>
   );

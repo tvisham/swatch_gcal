@@ -19,6 +19,16 @@
  */
 import css from './styles/background.css?inline';
 import { NEVER_CLEAR, SELECTORS } from './selectors';
+import {
+  BG_LAYER_ID as LAYER_ID,
+  BG_STYLE_ID as STYLE_ID,
+  CLEAR_ATTR,
+  DEBUG_ID,
+  RC_ATTR,
+  SURFACE_TOKEN,
+  isOwnNode,
+  withOwnStylesOff,
+} from './shared';
 import { WHITE, parseCssColor, relativeLuminance, type RGB } from '../lib/color';
 import { coverBox, regionInImage, type Box } from '../lib/cover';
 import type { StoredImage } from '../lib/image';
@@ -35,14 +45,10 @@ import { isSurfaceColor, schemeOf, type Scheme } from '../lib/surface';
 import type { Background, Placement } from '../lib/theme';
 
 const ROOT_ATTR = 'data-swatch-bg';
-const CLEAR_ATTR = 'data-swatch-clear';
 /** A page surface we made transparent. */
 const CLEAR_SURFACE = 's';
 /** A container above the cleared area (or the area itself), always transparent. */
 const CLEAR_ANCESTOR = 'a';
-const LAYER_ID = 'swatch-bg-layer';
-const STYLE_ID = 'swatch-bg-style';
-const DEBUG_ID = 'swatch-debug';
 const CSS_VARS = ['--swatch-dim', '--swatch-blur', '--swatch-surface', '--swatch-frame'];
 /** Elements thinner than this are lines and dividers, not panels. */
 const MIN_PANEL_SIZE = 3;
@@ -151,7 +157,6 @@ export class BackgroundPainter {
   private mainRadius = '';
   private surface: RGB = WHITE;
   private scheme: Scheme = 'light';
-  private style: HTMLStyleElement | null = null;
   private layer: HTMLDivElement | null = null;
   private photoEl: HTMLDivElement | null = null;
   private imageEl: HTMLDivElement | null = null;
@@ -207,7 +212,7 @@ export class BackgroundPainter {
     if (this.html.getAttribute('style') === '') this.html.removeAttribute('style');
     for (const id of [LAYER_ID, STYLE_ID, DEBUG_ID]) document.getElementById(id)?.remove();
     this.layer = this.photoEl = this.imageEl = this.plateUnder = this.plateOver = null;
-    this.style = this.debugEl = null;
+    this.debugEl = null;
   }
 
   /** Stops watching the page but leaves the DOM as it is (used when this script is orphaned). */
@@ -235,7 +240,6 @@ export class BackgroundPainter {
     style.id = STYLE_ID;
     style.textContent = css;
     (document.head ?? this.html).append(style);
-    this.style = style;
 
     const div = (className: string) => {
       const d = document.createElement('div');
@@ -292,9 +296,9 @@ export class BackgroundPainter {
     return clearsPage(this.input.bg.placement) ? document.body : main;
   }
 
-  /** Our own nodes; their mutations are ignored. */
+  /** Swatch's own nodes (this layer, the recolor sheet, the panel); their mutations are ignored. */
   private isOurs(n: Node): boolean {
-    return [this.layer, this.debugEl, this.style].some((o) => o && (n === o || o.contains(n)));
+    return isOwnNode(n);
   }
 
   // ---- Change tracking -------------------------------------------------------------------
@@ -426,13 +430,15 @@ export class BackgroundPainter {
     }
     this.warnedNoTimeGrid = false;
 
-    // Read Google's real colors while none of our styling is applied. The calendar area's
-    // surface is the color used for the veil and the plates, in every placement.
+    // Read Google's real colors with all of Swatch's styling off (including the palette
+    // recoloring). The calendar area's surface is the veil and plate color in every placement.
     const colorSource = main ?? scope;
-    this.surface = firstOpaqueBackground(colorSource) ?? WHITE;
-    const frame = firstOpaqueBackground(colorSource.parentElement) ?? this.surface;
+    const frame = withOwnStylesOff(() => {
+      this.surface = firstOpaqueBackground(colorSource) ?? WHITE;
+      this.mainRadius = main ? getComputedStyle(main).borderRadius : '';
+      return firstOpaqueBackground(colorSource.parentElement) ?? this.surface;
+    });
     this.scheme = schemeOf(this.surface);
-    this.mainRadius = main ? getComputedStyle(main).borderRadius : '';
     setStyle(this.html, '--swatch-surface', cssRgb(this.surface));
     setStyle(this.html, '--swatch-frame', cssRgb(frame));
     this.html.setAttribute(ROOT_ATTR, this.input.bg.placement);
@@ -440,7 +446,7 @@ export class BackgroundPainter {
     for (let el: Element | null = scope; el && el !== this.html; el = el.parentElement) {
       el.setAttribute(CLEAR_ATTR, CLEAR_ANCESTOR);
     }
-    this.classify(scope.querySelectorAll('*'));
+    withOwnStylesOff(() => this.classify(scope.querySelectorAll('*')));
 
     this.resizeObserver?.observe(scope);
     if (main) {
@@ -477,6 +483,9 @@ export class BackgroundPainter {
     const surfaces = candidates.filter((el) => {
       if (el.closest(NEVER_CLEAR)) return false;
       if (el.offsetWidth < MIN_PANEL_SIZE || el.offsetHeight < MIN_PANEL_SIZE) return false;
+      // The palette recolorer tags page backgrounds and panels; tinted, they may no longer
+      // look like Google's plain surfaces, but they still are.
+      if (SURFACE_TOKEN.test(el.getAttribute(RC_ATTR) ?? '')) return true;
       const c = parseCssColor(getComputedStyle(el).backgroundColor);
       return c !== null && isSurfaceColor(c);
     });
