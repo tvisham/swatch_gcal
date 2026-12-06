@@ -2,12 +2,12 @@
 import { useRef, type KeyboardEvent, type PointerEvent } from 'react';
 import type { Focus } from '../lib/cover';
 
-type Props = { src: string; focus: Focus; onChange: (focus: Focus) => void };
+type Props = { src: string; focus: Focus; onChange: (focus: Focus) => void; alt?: string };
 
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 const STEP = 0.02;
 
-export function FocusPicker({ src, focus, onChange }: Props) {
+export function FocusPicker({ src, focus, onChange, alt = 'Your background photo' }: Props) {
   const box = useRef<HTMLDivElement>(null);
 
   const moveTo = (e: PointerEvent<HTMLDivElement>) => {
@@ -41,7 +41,7 @@ export function FocusPicker({ src, focus, onChange }: Props) {
         if (e.currentTarget.hasPointerCapture(e.pointerId)) moveTo(e);
       }}
     >
-      <img src={src} alt="Your background photo" draggable={false} />
+      <img src={src} alt={alt} draggable={false} />
       <div
         className="focus-dot"
         style={{ left: `${focus[0] * 100}%`, top: `${focus[1] * 100}%` }}

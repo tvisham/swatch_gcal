@@ -70,6 +70,16 @@ Pick one in the toolbar popup. Each style is a CSS file in [src/content/styles/e
 - Styles never set colors directly. They use variables written for each calendar color (`--swatch-tone`, `--swatch-line`, ...) by [src/lib/eventStyles.ts](src/lib/eventStyles.ts), computed for the page's light or dark panels so every text color keeps 4.5:1 contrast.
 - Shapes change without moving anything: edges and stripes are shadows, not borders.
 
+## Calendar pictures
+
+In the editor's calendar list, switch a calendar from **Color** to **Image** and upload a picture (or pick a recent one). The recolorer puts `data-swatch-cal="<google color>"` on that calendar's event chips, and [src/content/eventImages.ts](src/content/eventImages.ts) writes one stylesheet (`#swatch-img-style`) with one rule set per calendar: the picture, the tinted overlay, and the text color. The math lives in [src/lib/eventImage.ts](src/lib/eventImage.ts):
+
+- Each picture's brightness is summed up once, on upload, as luminance percentiles. The overlay starts at the lightest opacity that keeps titles at 4.5:1 between the 10th and 90th percentile; the text is white or near-black, whichever reads better.
+- Tiny chips (`data-swatch-ev="tiny"`: month view, short events) must reach 4.5:1 between the 2nd and 98th percentile, or they show the overlay color solid.
+- Switching back to Color, or "Back to Google default", removes the attribute and the stylesheet. Pictures no theme uses are deleted, except the newest six (offered as "recent").
+
+The same-color warning reads calendar names from Google's sidebar list (`calendarCheckbox` and `calendarEntry` in [src/content/selectors.ts](src/content/selectors.ts), unverified). To check them on the real page, run `[...document.querySelectorAll('input[type="checkbox"][aria-label]')].map(b => [b.getAttribute('aria-label'), b.closest('[role="listitem"], li')])` in DevTools: it should list one row per calendar, each with its list entry. If it lists nothing, the warning simply doesn't show.
+
 ## Debugging placement
 
 On calendar.google.com, open DevTools → Console and run:

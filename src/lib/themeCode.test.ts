@@ -161,4 +161,26 @@ describe('applying a code', () => {
   it('the shared part never carries the photo', () => {
     expect(JSON.stringify(sharedPart(current))).not.toContain('bg:mine');
   });
+  it('codes never carry calendar pictures', async () => {
+    const withImages: Theme = {
+      ...current,
+      calendarImages: {
+        '#039be5': { imageKey: 'img:mine', focus: [0.5, 0.5], overlay: 0.4, text: 'auto' },
+      },
+    };
+    expect(JSON.stringify(sharedPart(withImages))).not.toContain('img:');
+    const code = await encodeTheme(sharedPart(withImages));
+    expect(JSON.stringify(await decodeTheme(code))).not.toContain('img:');
+  });
+  it("a friend's code keeps every calendar on Color, with its palette color", () => {
+    const mine: Theme = {
+      ...current,
+      calendarImages: {
+        '#039be5': { imageKey: 'img:mine', focus: [0.5, 0.5], overlay: 0.4, text: 'auto' },
+      },
+    };
+    const t = themeFromCode(full, mine, true);
+    expect(t.calendarImages).toEqual({});
+    expect(t.calendarColors['#039be5']).toBe('#2f5d50');
+  });
 });

@@ -26,6 +26,14 @@ export const SELECTORS = {
    * color. Must match the circle itself, not the whole header cell.
    */
   today: '[aria-current="date"]',
+  /**
+   * UNVERIFIED. The checkboxes in Google's sidebar calendar list ("My calendars", "Other
+   * calendars"). Their aria-label is the calendar's name. Used only to warn when two calendars
+   * share one Google color; if it matches nothing, there is simply no warning.
+   */
+  calendarCheckbox: 'input[type="checkbox"][aria-label]',
+  /** UNVERIFIED. One entry of that list (holds the checkbox and its colored box). */
+  calendarEntry: '[role="listitem"], li',
   /** Pop-ups and menus that must stay solid so they are readable over the photo. */
   overlay:
     '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tooltip"]',

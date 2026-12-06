@@ -43,6 +43,18 @@ export type Background = {
   placement: Placement;
 };
 
+/** A picture inside every event of one calendar. */
+export type CalendarImage = {
+  /** Key of the picture in chrome.storage.local (`img:<id>`). */
+  imageKey: string;
+  /** Point of the picture kept in view, as fractions [x, y]. */
+  focus: Focus;
+  /** Opacity of the overlay tinted with the calendar's palette color (0..1). */
+  overlay: number;
+  /** Title color: 'auto' picks black or white for contrast; 'dark' and 'light' force one. */
+  text: 'auto' | 'dark' | 'light';
+};
+
 export type Theme = {
   name: string;
   background: Background | null;
@@ -61,6 +73,8 @@ export type Theme = {
   roles: { tint: string; surface: string; accent: string };
   /** Google's color -> palette color. */
   calendarColors: Record<string, string>;
+  /** Google's color -> a picture shown in that calendar's events (calendars not listed use color). */
+  calendarImages: Record<string, CalendarImage>;
   eventStyle: EventStyle;
 };
 
@@ -93,6 +107,7 @@ export const DEFAULT_THEME: Theme = {
   colorblindCheck: false,
   roles: { tint: '#ffffff', surface: '#ffffff', accent: '#1a73e8' },
   calendarColors: {},
+  calendarImages: {},
   eventStyle: 'default',
 };
 
@@ -154,6 +169,20 @@ export function normalizeTheme(raw: unknown): Theme {
         calendarColors[k.toLowerCase()] = v.toLowerCase();
     }
   }
+  const calendarImages: Record<string, CalendarImage> = {};
+  if (isObj(raw.calendarImages)) {
+    for (const [k, v] of Object.entries(raw.calendarImages)) {
+      if (!HEX.test(k) || !isObj(v)) continue;
+      if (typeof v.imageKey !== 'string' || !v.imageKey.startsWith('img:')) continue;
+      const f = Array.isArray(v.focus) ? v.focus : [];
+      calendarImages[k.toLowerCase()] = {
+        imageKey: v.imageKey,
+        focus: [num(f[0], 0, 1, 0.5), num(f[1], 0, 1, 0.5)],
+        overlay: num(v.overlay, 0, 1, 0.5),
+        text: oneOf(v.text, ['auto', 'dark', 'light'] as const, 'auto'),
+      };
+    }
+  }
   return {
     name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.slice(0, 60) : d.name,
     background: normalizeBackground(raw.background),
@@ -187,6 +216,7 @@ export function normalizeTheme(raw: unknown): Theme {
       accent: hex(roles.accent, d.roles.accent),
     },
     calendarColors,
+    calendarImages,
     eventStyle: oneOf(raw.eventStyle, EVENT_STYLES, d.eventStyle),
   };
 }

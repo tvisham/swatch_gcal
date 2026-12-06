@@ -28,8 +28,16 @@ export function isStoredImage(v: unknown): v is StoredImage {
   );
 }
 
-/** Shrinks an uploaded photo to at most 2560 px on each side and encodes it as JPEG. */
-export async function shrinkImageFile(file: Blob, quality = 0.85): Promise<StoredImage> {
+/**
+ * Shrinks an uploaded photo to fit in `maxW` × `maxH` (default 2560 px on each side) and encodes
+ * it as JPEG.
+ */
+export async function shrinkImageFile(
+  file: Blob,
+  quality = 0.85,
+  maxW = MAX_IMAGE_SIDE,
+  maxH = MAX_IMAGE_SIDE,
+): Promise<StoredImage> {
   if (file.size > MAX_UPLOAD_BYTES)
     throw new Error('That file is over 40 MB. Try a smaller photo.');
   let bitmap: ImageBitmap;
@@ -38,7 +46,7 @@ export async function shrinkImageFile(file: Blob, quality = 0.85): Promise<Store
   } catch {
     throw new Error('That file could not be read as an image.');
   }
-  const { width, height } = fitWithin(bitmap.width, bitmap.height, MAX_IMAGE_SIDE, MAX_IMAGE_SIDE);
+  const { width, height } = fitWithin(bitmap.width, bitmap.height, maxW, maxH);
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;

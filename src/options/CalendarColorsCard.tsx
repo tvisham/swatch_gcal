@@ -1,6 +1,14 @@
-/** The "On your calendar" card: on/off switch, which palette color plays each role, and which palette color each calendar gets. */
+/**
+ * The "On your calendar" card: on/off switch, which palette color plays each role, and for each
+ * calendar either a palette color or a picture.
+ */
+import { useState } from 'react';
 import type { Mapping } from '../lib/assign';
+import { sameColorWarning, sharedColorGroups, type StoredEventImage } from '../lib/eventImage';
 import type { RoleKind, Roles } from '../lib/roles';
+import type { CalendarName } from '../lib/storage';
+import type { CalendarImage } from '../lib/theme';
+import { CalendarImageEditor } from './CalendarImageEditor';
 
 /** Google's names for its event colors, to label calendars that use them. */
 const GOOGLE_NAMES: Record<string, string> = {
@@ -32,6 +40,18 @@ type Props = {
   onRole: (kind: RoleKind, hex: string) => void;
   onAssign: (key: string, hex: string) => void;
   onShuffle: () => void;
+  images: Record<string, CalendarImage>;
+  /** Calendar names read from Google's sidebar. */
+  names: CalendarName[];
+  /** Event picture keys, newest first. */
+  recent: string[];
+  /** The calendar whose picture is being prepared. */
+  busyKey: string | null;
+  /** Back to color: drops the calendar's picture. */
+  onUseColor: (key: string) => void;
+  onUpload: (key: string, file: File) => void;
+  onPickImage: (key: string, imageKey: string, image: StoredEventImage) => void;
+  onImageChange: (key: string, patch: Partial<CalendarImage>) => void;
 };
 
 function Choices({
@@ -72,8 +92,24 @@ export function CalendarColorsCard({
   onRole,
   onAssign,
   onShuffle,
+  images,
+  names,
+  recent,
+  busyKey,
+  onUseColor,
+  onUpload,
+  onPickImage,
+  onImageChange,
 }: Props) {
   const calendars = Object.keys(mapping).sort();
+  // Calendars switched to Image that have no picture yet.
+  const [opened, setOpened] = useState<string[]>([]);
+  const isImage = (key: string) => key in images || opened.includes(key);
+  const label = (key: string) => {
+    const named = names.filter((n) => n.key === key).map((n) => n.name);
+    return named.length ? named.join(', ') : (GOOGLE_NAMES[key] ?? key.toUpperCase());
+  };
+  const shared = sharedColorGroups(names).filter((g) => calendars.includes(g.key));
   return (
     <section className="card calendar-card">
       <div className="card-head">
@@ -125,19 +161,59 @@ export function CalendarColorsCard({
                 Left: the calendar's color in Google. You can also drag colors from the Swatch
                 button on the calendar page.
               </p>
+              {shared.length > 0 && (
+                <ul className="rules warn" role="note">
+                  {shared.map((g) => (
+                    <li key={g.key}>{sameColorWarning(g.names)}</li>
+                  ))}
+                </ul>
+              )}
               <div className="role-list">
                 {calendars.map((key) => (
-                  <div className="role-row" key={key}>
-                    <span className="google-color">
-                      <i style={{ background: key }} />
-                      {GOOGLE_NAMES[key] ?? key.toUpperCase()}
-                    </span>
+                  <div className="cal-row" key={key}>
+                    <div className="role-row">
+                      <span className="google-color">
+                        <i style={{ background: key }} />
+                        {label(key)}
+                      </span>
+                      <div className="segmented" role="group" aria-label={`${label(key)} shows`}>
+                        <button
+                          aria-pressed={!isImage(key)}
+                          onClick={() => {
+                            setOpened((o) => o.filter((k) => k !== key));
+                            if (key in images) onUseColor(key);
+                          }}
+                        >
+                          Color
+                        </button>
+                        <button
+                          aria-pressed={isImage(key)}
+                          onClick={() => setOpened((o) => (o.includes(key) ? o : [...o, key]))}
+                        >
+                          Image
+                        </button>
+                      </div>
+                    </div>
                     <Choices
                       palette={palette}
                       value={mapping[key]}
-                      label={`Color for ${GOOGLE_NAMES[key] ?? key}`}
+                      label={
+                        isImage(key) ? `Overlay color for ${label(key)}` : `Color for ${label(key)}`
+                      }
                       onPick={(hex) => onAssign(key, hex)}
                     />
+                    {isImage(key) && (
+                      <CalendarImageEditor
+                        label={label(key)}
+                        tint={mapping[key] ?? key}
+                        value={images[key]}
+                        recent={recent}
+                        busy={busyKey === key}
+                        onUpload={(file) => onUpload(key, file)}
+                        onPick={(imageKey, image) => onPickImage(key, imageKey, image)}
+                        onChange={(patch) => onImageChange(key, patch)}
+                      />
+                    )}
                   </div>
                 ))}
               </div>

@@ -1,10 +1,14 @@
-/** The toolbar popup: what is showing, the event style, the on/off switch, Shuffle, and a way into the theme editor. */
+/** The toolbar popup: switch between My themes, what is showing, the event style, the on/off switch, Shuffle, and a way into the theme editor. */
 import { useEffect, useState } from 'react';
 import { shuffleColors } from '../lib/assign';
+import { EMPTY_LIBRARY, hasUnsavedChanges, type Library } from '../lib/library';
 import { GOOGLE_EVENT_COLORS, effectiveRoles } from '../lib/roles';
 import {
+  applySavedTheme,
   getActiveTheme,
   getEnabled,
+  loadLibrary,
+  missingImages,
   onStorageChange,
   patchActiveTheme,
   setEnabled,
@@ -22,6 +26,8 @@ const PLACEMENT_LABEL: Record<Placement, string> = {
 export function Popup() {
   const [theme, setTheme] = useState<Theme | null>(null);
   const [enabled, setEnabledState] = useState(true);
+  const [lib, setLib] = useState<Library>(EMPTY_LIBRARY);
+  const [note, setNote] = useState('');
 
   useEffect(() => {
     const load = () => {
@@ -29,10 +35,28 @@ export function Popup() {
       getEnabled().then(setEnabledState, () => {});
     };
     load();
+    loadLibrary().then(setLib, () => {});
     return onStorageChange((kind) => {
       if (kind.theme || kind.enabled) load();
+      if (kind.library) loadLibrary().then(setLib, () => {});
     });
   }, []);
+
+  const dirty = theme ? hasUnsavedChanges(lib, theme) : false;
+
+  const applyTheme = async (id: string) => {
+    const name = lib.activeId ? lib.themes[lib.activeId]?.name : '';
+    if (dirty && !window.confirm(`Discard the unsaved changes to "${name}"?`)) return;
+    setNote('');
+    const t = await applySavedTheme(id).catch(() => null);
+    if (!t) return setNote('Could not apply that theme.');
+    setTheme(t);
+    setEnabledState(true);
+    const missing = await missingImages(t);
+    if (missing.photo) setNote('Photo missing — upload it again in the theme editor.');
+    else if (missing.calendars.length)
+      setNote('A calendar picture is missing — upload it again in the theme editor.');
+  };
 
   const bg = theme?.background;
   const palette = theme?.palette ?? [];
@@ -59,6 +83,32 @@ export function Popup() {
   return (
     <main className="popup">
       <h1>Swatch</h1>
+      {lib.order.length > 0 && (
+        <section>
+          <h2>My themes</h2>
+          <div className="theme-switcher" role="group" aria-label="My themes">
+            {lib.order.map((id) => {
+              const saved = lib.themes[id];
+              const active = lib.activeId === id;
+              return (
+                <button
+                  key={id}
+                  aria-pressed={active}
+                  title={active && dirty ? `${saved.name} (unsaved changes)` : saved.name}
+                  onClick={() => void applyTheme(id)}
+                >
+                  {saved.thumb && <img src={saved.thumb} alt="" />}
+                  <span>
+                    {saved.name}
+                    {active && dirty ? ' •' : ''}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          {note && <p className="muted">{note}</p>}
+        </section>
+      )}
       <p>
         {!theme
           ? 'Loading…'

@@ -665,3 +665,164 @@ button.link {
   text-decoration: underline;
   font-size: inherit;
 }
+
+/* Calendar pictures */
+.cal-row {
+  display: grid;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line, rgb(0 0 0 / 0.08));
+}
+.cal-row:last-child {
+  border-bottom: 0;
+}
+.cal-image {
+  display: grid;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 8px;
+  background: rgb(0 0 0 / 0.03);
+}
+.cal-image .focus-picker {
+  justify-self: start; /* hug the picture, so the dot lines up with it */
+}
+.cal-image .focus-picker img {
+  width: auto;
+  max-width: 100%;
+  max-height: 180px;
+}
+.cal-image-pick {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.recent {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.recent-thumb {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid rgb(0 0 0 / 0.15);
+  background-size: cover;
+  background-position: center;
+}
+.cal-samples {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  align-items: start;
+}
+.sample-chip {
+  border-radius: 4px;
+  padding: 4px 6px;
+  font-size: 12px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.sample-chip.tall {
+  display: grid;
+  height: 64px;
+  align-content: start;
+}
+.sample-chip.tiny {
+  height: 18px;
+  padding: 1px 6px;
+  font-size: 11px;
+  line-height: 16px;
+}
+
+/* My themes */
+.themes-card h3 {
+  margin: 18px 0 4px;
+  font-size: 14px;
+}
+.theme-grid {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 12px;
+}
+.theme-tile {
+  display: grid;
+  gap: 4px;
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid rgb(0 0 0 / 0.1);
+  background: #fff;
+}
+.theme-tile.is-active {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+.theme-tile.preset {
+  background: rgb(0 0 0 / 0.025);
+  border-style: dashed;
+}
+.theme-thumb {
+  width: 100%;
+  aspect-ratio: 8 / 5;
+  border-radius: 6px;
+  object-fit: cover;
+  display: block;
+  background: rgb(0 0 0 / 0.06);
+}
+.theme-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.theme-tile .rename {
+  font: inherit;
+  font-weight: 600;
+  padding: 2px 4px;
+}
+.tile-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+.tile-actions button {
+  padding: 3px 8px;
+  font-size: 12px;
+}
+.tile-actions.confirm span {
+  align-self: center;
+  font-size: 12px;
+  font-weight: 600;
+}
+.unsaved,
+.undo,
+.save-as {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+}
+.unsaved {
+  background: #fdf3e6;
+  color: #7a4a10;
+}
+.unsaved span,
+.undo span {
+  flex: 1;
+}
+.undo {
+  background: #eef2f8;
+}
+.save-as input {
+  flex: 1;
+  font: inherit;
+  padding: 4px 6px;
+}

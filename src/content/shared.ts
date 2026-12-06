@@ -16,6 +16,9 @@ export const RC_STYLE_ID = 'swatch-rc-style';
 /** Event styles (pill, outline, ...): one stylesheet, switched by an attribute on the page root. */
 export const EV_STYLE_ID = 'swatch-ev-style';
 
+/** Event pictures: one rule per calendar that shows a picture. */
+export const IMG_STYLE_ID = 'swatch-img-style';
+
 /** The in-page Swatch panel (palette, Shuffle, on/off). */
 export const PANEL_HOST_ID = 'swatch-panel-host';
 
@@ -26,6 +29,7 @@ export const OWN_NODE_IDS = [
   DEBUG_ID,
   RC_STYLE_ID,
   EV_STYLE_ID,
+  IMG_STYLE_ID,
   PANEL_HOST_ID,
 ];
 
@@ -43,7 +47,7 @@ export function isOwnNode(n: Node): boolean {
  * colors. Synchronous: the page never paints in between.
  */
 export function withOwnStylesOff<T>(read: () => T): T {
-  const sheets = [BG_STYLE_ID, RC_STYLE_ID, EV_STYLE_ID]
+  const sheets = [BG_STYLE_ID, RC_STYLE_ID, EV_STYLE_ID, IMG_STYLE_ID]
     .map((id) => (document.getElementById(id) as HTMLStyleElement | null)?.sheet)
     .filter((s): s is CSSStyleSheet => Boolean(s) && !s!.disabled);
   for (const s of sheets) s.disabled = true;

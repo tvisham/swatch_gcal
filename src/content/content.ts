@@ -1,24 +1,28 @@
 /**
  * Content script for calendar.google.com: reads the active theme and paints it onto the page,
  * live. The background painter draws the photo; the recolorer applies the palette and roles;
- * the event styler gives chips their shape; the panel offers drag-to-reassign, Shuffle and the
+ * the event styler gives chips their shape; the event imager puts calendar pictures in them; the panel offers drag-to-reassign, Shuffle and the
  * on/off switch.
  */
 import { BackgroundPainter } from './background';
+import { EventImager } from './eventImages';
 import { EventStyler } from './eventStyle';
 import { Panel } from './panel';
 import { Recolorer } from './recolor';
 import { assignColors, byBusiest, sameMapping, shuffleColors, type SeenColor } from '../lib/assign';
+import { imageLook, type EventImageRule, type StoredEventImage } from '../lib/eventImage';
 import { lumGridFromDataUrl, type StoredImage } from '../lib/image';
 import type { LumGrid } from '../lib/readability';
 import { effectiveRoles } from '../lib/roles';
 import {
   getActiveTheme,
   getEnabled,
+  loadEventImage,
   loadImage,
   onStorageChange,
   patchActiveTheme,
   setAutoReadout,
+  setCalendarNames,
   setEnabled,
 } from '../lib/storage';
 import type { Theme } from '../lib/theme';
@@ -41,9 +45,17 @@ const painter = new BackgroundPainter((readout) => {
   if (isAlive()) setAutoReadout(readout).catch(() => {});
 }, isAlive);
 
+/** Last calendar names written, so storage is written only when they change. */
+let namesWritten = '';
+
 /** New calendar colors on the page get a palette color, and that choice is saved. */
 const recolor = new Recolorer((now) => {
   seen = now;
+  const names = JSON.stringify(recolor.calendarNames());
+  if (names !== namesWritten && isAlive()) {
+    namesWritten = names;
+    setCalendarNames(JSON.parse(names)).catch(() => {});
+  }
   if (!enabled || !theme?.palette.length) return;
   const next = assignColors(seen, theme.palette, theme.calendarColors);
   if (sameMapping(next, theme.calendarColors)) return;
@@ -54,6 +66,7 @@ const recolor = new Recolorer((now) => {
 }, isAlive);
 
 const styler = new EventStyler();
+const imager = new EventImager();
 
 const panel = new Panel({
   onAssign: (key, hex) => {
@@ -80,6 +93,31 @@ let photo: { key: string; image: StoredImage; lum: LumGrid } | null = null;
 /** What the background looked like last time, to know when the recolorer must rescan. */
 let paintedAs = '';
 let generation = 0;
+/** Event pictures, by key (keys never change content). */
+const eventImages = new Map<string, StoredEventImage>();
+
+/** The stylesheet rules for every calendar that shows a picture (pictures missing from storage are skipped). */
+async function imageRules(t: Theme): Promise<EventImageRule[]> {
+  const rules: EventImageRule[] = [];
+  for (const [key, ci] of Object.entries(t.calendarImages)) {
+    let img = eventImages.get(ci.imageKey);
+    if (!img) {
+      const loaded = await loadEventImage(ci.imageKey);
+      if (!loaded) continue;
+      eventImages.set(ci.imageKey, (img = loaded));
+    }
+    const tint = t.calendarColors[key] ?? key;
+    rules.push({
+      key,
+      dataUrl: img.dataUrl,
+      focus: ci.focus,
+      tint,
+      overlay: ci.overlay,
+      look: imageLook(img.lum, tint, ci.overlay, ci.text),
+    });
+  }
+  return rules;
+}
 
 async function loadPhoto(key: string) {
   if (photo?.key === key) return photo;
@@ -104,18 +142,28 @@ async function apply(): Promise<void> {
       painter.clear();
       recolor.clear();
       styler.clear();
+      imager.clear();
       paintedAs = '';
       return;
     }
 
     // Colors first: they need nothing loaded, so they never wait for the photo to decode.
     if (t.palette.length) {
-      recolor.apply({ palette: t.palette, mapping: t.calendarColors, roles: effectiveRoles(t) });
+      recolor.apply({
+        palette: t.palette,
+        mapping: t.calendarColors,
+        roles: effectiveRoles(t),
+        imageCalendars: Object.keys(t.calendarImages),
+      });
       styler.apply(t.eventStyle);
+      const rules = await imageRules(t);
+      if (gen !== generation) return;
+      imager.apply(rules);
     } else {
-      // Styles draw with the colors the recolorer sets, so they need a palette too.
+      // Styles and pictures need the chips the recolorer marks, so they need a palette too.
       recolor.clear();
       styler.clear();
+      imager.clear();
     }
 
     const bg = t.background;

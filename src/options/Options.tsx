@@ -1,8 +1,14 @@
-/** The theme editor page: background photo (place it, tune readability), colors picked from a picture, and how they land on the calendar. */
+/** The theme editor page: My themes, background photo (place it, tune readability), colors picked from a picture, and how they land on the calendar. */
 import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { PHOTO_REGIONS, shownBacking } from '../lib/backing';
 import { shuffleColors } from '../lib/assign';
 import type { Focus } from '../lib/cover';
+import {
+  EVENT_IMAGE_WIDTH,
+  lumPercentiles,
+  newCalendarImage,
+  type StoredEventImage,
+} from '../lib/eventImage';
 import { extractColors } from '../lib/extract';
 import {
   EXTRACT_SIDE,
@@ -15,22 +21,27 @@ import type { LumGrid } from '../lib/readability';
 import { fromPicture, rebuildPalette } from '../lib/palette';
 import { effectiveRoles, type RoleKind } from '../lib/roles';
 import {
+  cleanupImages,
   getActiveTheme,
   getAutoReadout,
+  getCalendarNames,
   getEnabled,
   loadImage,
   onStorageChange,
-  removeImage,
+  recentEventImages,
+  saveEventImage,
   saveImage,
   setActiveTheme,
   setEnabled,
   type AutoReadout,
+  type CalendarName,
 } from '../lib/storage';
 import type { Scheme } from '../lib/surface';
 import {
   DEFAULT_BACKGROUND,
   REGIONS,
   type Background,
+  type CalendarImage,
   type Placement,
   type Region,
   type Theme,
@@ -38,11 +49,15 @@ import {
 import { BackingCard } from './BackingCard';
 import { CalendarColorsCard } from './CalendarColorsCard';
 import { FocusPicker } from './FocusPicker';
+import { MyThemesCard } from './MyThemesCard';
+import { pendingUndoThemes, useMyThemes } from './useMyThemes';
 import { PaletteCard, type Extraction } from './PaletteCard';
 import { Preview } from './Preview';
 import { estimateBacking } from './previewLayout';
 
 const SAVE_DELAY_MS = 300;
+/** Event pictures can be tall (portrait); they are shrunk to 600 px wide and at most this tall. */
+const EVENT_IMAGE_MAX_HEIGHT = 2400;
 
 const PLACEMENT_OPTIONS: { value: Placement; label: string; hint: string }[] = [
   {
@@ -79,6 +94,11 @@ export function Options() {
   const [extraction, setExtraction] = useState<Extraction | null>(null);
   const [extracting, setExtracting] = useState(false);
   const [enabled, setEnabledState] = useState(true);
+  const [names, setNames] = useState<CalendarName[]>([]);
+  const [recent, setRecent] = useState<string[]>([]);
+  const [imageBusy, setImageBusy] = useState<string | null>(null);
+  /** The theme points at a photo that is no longer stored (storage cleared, for example). */
+  const [photoMissing, setPhotoMissing] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   /** Set when the user edits; the save effect only writes edited themes. */
   const dirty = useRef(false);
@@ -92,7 +112,12 @@ export function Options() {
       const p = t.background?.imageKey ? await loadPhoto(t.background.imageKey) : null;
       const r = await getAutoReadout();
       const on = await getEnabled();
+      const n = await getCalendarNames();
+      const rec = await recentEventImages();
       if (cancelled) return;
+      setPhotoMissing(Boolean(t.background?.imageKey) && !p);
+      setNames(n);
+      setRecent(rec);
       setTheme(t);
       setEnabledState(on);
       setPhoto(p);
@@ -102,6 +127,8 @@ export function Options() {
     const off = onStorageChange((kind) => {
       if (kind.auto) getAutoReadout().then(setReadout, () => {});
       if (kind.enabled) getEnabled().then(setEnabledState, () => {});
+      if (kind.names) getCalendarNames().then(setNames, () => {});
+      if (kind.image) recentEventImages().then(setRecent, () => {});
       // The calendar page saves color assignments (new calendars, drag and drop, Shuffle).
       // Take those in without touching edits made here.
       if (kind.theme) {
@@ -128,10 +155,13 @@ export function Options() {
     if (!theme || !dirty.current) return;
     const id = setTimeout(() => {
       dirty.current = false;
-      setActiveTheme(theme).then(
-        () => setStatus('Saved'),
-        (e) => setError(`Could not save: ${errorText(e)}`),
-      );
+      setActiveTheme(theme)
+        .then(() => {
+          setStatus('Saved');
+          // Pictures nothing uses any more (never those of a saved theme or the recent row).
+          return cleanupImages(pendingUndoThemes());
+        })
+        .catch((e) => setError(`Could not save: ${errorText(e)}`));
     }, SAVE_DELAY_MS);
     return () => clearTimeout(id);
   }, [theme]);
@@ -166,6 +196,37 @@ export function Options() {
     setTheme((t) => (t?.background ? { ...t, background: { ...t.background, ...patch } } : t));
   };
 
+  const setCalendarImage = (
+    key: string,
+    fn: (c: CalendarImage | undefined) => CalendarImage | null,
+  ) =>
+    editTheme((t) => {
+      const calendarImages = { ...t.calendarImages };
+      const next = fn(calendarImages[key]);
+      if (next) calendarImages[key] = next;
+      else delete calendarImages[key];
+      return { ...t, calendarImages };
+    });
+
+  const tintOf = (t: Theme, key: string) => t.calendarColors[key] ?? key;
+
+  /** Shrinks a picture for one calendar's events, stores it, and sets the overlay for 4.5:1. */
+  const uploadEventImage = async (key: string, file: File) => {
+    if (!theme) return;
+    setImageBusy(key);
+    setError('');
+    try {
+      const shrunk = await shrinkImageFile(file, 0.85, EVENT_IMAGE_WIDTH, EVENT_IMAGE_MAX_HEIGHT);
+      const lum = lumPercentiles((await lumGridFromDataUrl(shrunk.dataUrl)).data);
+      const imageKey = await saveEventImage({ ...shrunk, lum, added: Date.now() });
+      setCalendarImage(key, () => newCalendarImage(imageKey, lum, tintOf(theme, key)));
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setImageBusy(null);
+    }
+  };
+
   /** Writes a theme now (used for photo changes, which must be saved before the old photo is deleted). */
   const saveNow = async (next: Theme) => {
     dirty.current = false;
@@ -173,6 +234,34 @@ export function Options() {
     await setActiveTheme(next);
     setStatus('Saved');
   };
+
+  /** Shows a theme applied from My themes (here or from the popup). */
+  const showApplied = (t: Theme) => {
+    dirty.current = false;
+    setTheme(t);
+    setStatus('Applied');
+    const key = t.background?.imageKey;
+    if (!key) {
+      setPhoto(null);
+      setPhotoMissing(false);
+      return;
+    }
+    loadPhoto(key).then(
+      (p) => {
+        setPhoto(p);
+        setPhotoMissing(!p);
+      },
+      () => setPhotoMissing(true),
+    );
+  };
+
+  const myThemes = useMyThemes({
+    theme,
+    photoUrl: photo && theme?.background?.imageKey === photo.key ? photo.image.dataUrl : null,
+    onApplied: showApplied,
+    saveNow,
+    onError: setError,
+  });
 
   const applyPhotoFile = async (file: File) => {
     if (!theme) return;
@@ -193,7 +282,9 @@ export function Options() {
         },
       });
       setPhoto({ key, image, lum });
-      if (old?.imageKey && old.imageKey !== key) await removeImage(old.imageKey);
+      setPhotoMissing(false);
+      // The old photo goes only if no saved theme uses it.
+      if (old?.imageKey && old.imageKey !== key) await cleanupImages(pendingUndoThemes());
     } catch (e) {
       setStatus('');
       setError(errorText(e));
@@ -204,11 +295,11 @@ export function Options() {
 
   const removeBackground = async () => {
     if (!theme) return;
-    const old = theme.background?.imageKey;
     try {
       await saveNow({ ...theme, background: null });
       setPhoto(null);
-      if (old) await removeImage(old);
+      setPhotoMissing(false);
+      await cleanupImages(pendingUndoThemes());
     } catch (e) {
       setError(errorText(e));
     }
@@ -295,6 +386,25 @@ export function Options() {
       )}
       {filePicker}
 
+      <MyThemesCard
+        lib={myThemes.lib}
+        dirty={myThemes.dirty}
+        suggestedName={myThemes.suggestedName}
+        presets={myThemes.presets}
+        presetThumbs={myThemes.presetThumbs}
+        busy={myThemes.busy}
+        undo={myThemes.undo}
+        onUndo={() => void myThemes.undoRemove()}
+        onApply={(id) => void myThemes.apply(id)}
+        onRename={(id, name) => void myThemes.rename(id, name)}
+        onDuplicate={(id) => void myThemes.duplicate(id)}
+        onDelete={(id) => void myThemes.remove(id)}
+        onSave={() => void myThemes.save()}
+        onSaveAsNew={(name) => void myThemes.saveAsNew(name)}
+        onApplyPreset={(p) => void myThemes.applyPreset(p)}
+        onDuplicatePreset={(p) => void myThemes.duplicatePreset(p)}
+      />
+
       {!hasPhoto || !bg || !photo ? (
         <section
           className={`dropzone${dragging ? ' is-dragging' : ''}`}
@@ -305,7 +415,7 @@ export function Options() {
           onDragLeave={() => setDragging(false)}
           onDrop={onDrop}
         >
-          <h2>Add a background photo</h2>
+          <h2>{photoMissing ? 'Photo missing — upload again' : 'Add a background photo'}</h2>
           <p className="muted">
             It is shrunk and kept on this computer only. Drop it here or choose a file.
           </p>
@@ -381,6 +491,18 @@ export function Options() {
               t.calendarColors,
             ),
           }))
+        }
+        images={theme.calendarImages}
+        names={names}
+        recent={recent}
+        busyKey={imageBusy}
+        onUseColor={(key) => setCalendarImage(key, () => null)}
+        onUpload={(key, file) => void uploadEventImage(key, file)}
+        onPickImage={(key, imageKey, image: StoredEventImage) =>
+          setCalendarImage(key, () => newCalendarImage(imageKey, image.lum, tintOf(theme, key)))
+        }
+        onImageChange={(key, patch) =>
+          setCalendarImage(key, (c) => (c ? { ...c, ...patch } : null))
         }
       />
     </main>

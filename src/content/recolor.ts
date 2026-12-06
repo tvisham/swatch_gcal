@@ -10,6 +10,7 @@ import { SELECTORS } from './selectors';
 import { CLEAR_ATTR, RC_ATTR, RC_STYLE_ID, isOwnNode, withOwnStylesOff } from './shared';
 import type { Mapping, SeenColor } from '../lib/assign';
 import { parseCssColor, rgbToHex, type RGB, type RGBA } from '../lib/color';
+import { CAL_ATTR, calAttrValue } from '../lib/eventImage';
 import { accentVars, chipSize, EVENT_ATTR, TODAY_ATTR, type ChipSize } from '../lib/eventStyles';
 import { GOOGLE_EVENT_COLORS, rehue, type Roles } from '../lib/roles';
 import {
@@ -21,7 +22,15 @@ import {
   type Token,
 } from '../lib/tokens';
 
-export type RecolorInput = { palette: string[]; mapping: Mapping; roles: Roles };
+export type RecolorInput = {
+  palette: string[];
+  mapping: Mapping;
+  roles: Roles;
+  /** Calendars (Google colors) whose events show a picture: their chips get `data-swatch-cal`. */
+  imageCalendars: string[];
+};
+
+const MARKS = [RC_ATTR, EVENT_ATTR, TODAY_ATTR, CAL_ATTR];
 
 /** Checkboxes and dots are at most this big (px); anything larger is a panel or button. */
 const SMALL_MAX = 40;
@@ -143,6 +152,7 @@ export class Recolorer {
       this.reset();
     } else {
       this.writeCss();
+      this.markImageCalendars();
     }
   }
 
@@ -173,8 +183,41 @@ export class Recolorer {
   }
 
   private removeMarks(): void {
-    for (const attr of [RC_ATTR, EVENT_ATTR, TODAY_ATTR])
+    for (const attr of MARKS)
       for (const el of document.querySelectorAll(`[${attr}]`)) el.removeAttribute(attr);
+  }
+
+  /** Sets `data-swatch-cal` on one event's chip if its calendar shows a picture, else removes it. */
+  private markImage(ev: { key: string; el: HTMLElement | null }): void {
+    if (!ev.el?.isConnected) return;
+    const want = this.input?.imageCalendars.includes(ev.key) ? calAttrValue(ev.key) : null;
+    if (ev.el.getAttribute(CAL_ATTR) === want) return;
+    if (want) ev.el.setAttribute(CAL_ATTR, want);
+    else ev.el.removeAttribute(CAL_ATTR);
+  }
+
+  /** Brings every chip's `data-swatch-cal` up to date (a calendar switched to or from a picture). */
+  private markImageCalendars(): void {
+    for (const ev of this.events.values()) this.markImage(ev);
+  }
+
+  /**
+   * Calendar names and their Google colors from the calendar list in Google's sidebar, for the
+   * editor's "same color" warning. Reads the colors from the marks on each entry's checkbox.
+   */
+  calendarNames(): { name: string; key: string }[] {
+    const out: { name: string; key: string }[] = [];
+    for (const box of document.querySelectorAll(SELECTORS.calendarCheckbox)) {
+      const name = box.getAttribute('aria-label')?.trim();
+      const entry = box.closest(SELECTORS.calendarEntry);
+      if (!name || !entry) continue;
+      let key: string | null = null;
+      for (const n of [entry, ...entry.querySelectorAll(`[${RC_ATTR}]`)]) {
+        for (const t of (n.getAttribute(RC_ATTR) ?? '').split(' ')) key ??= calendarKeyOf(t);
+      }
+      if (key) out.push({ name, key });
+    }
+    return out;
   }
 
   private mount(): void {
@@ -301,15 +344,11 @@ export class Recolorer {
     for (const el of els) {
       if (!(el instanceof HTMLElement) || isOwnNode(el)) continue;
       if (!full && el.hasAttribute(CLEAR_ATTR)) continue;
-      if ([RC_ATTR, EVENT_ATTR, TODAY_ATTR].some((a) => el.hasAttribute(a))) strip.push(el);
+      if (MARKS.some((a) => el.hasAttribute(a))) strip.push(el);
       items.push({ el, event: null, s: null as unknown as ColorSample });
     }
     // Read Google's colors, not ours: drop our marks (and with them our rules) first.
-    for (const el of strip) {
-      el.removeAttribute(RC_ATTR);
-      el.removeAttribute(EVENT_ATTR);
-      el.removeAttribute(TODAY_ATTR);
-    }
+    for (const el of strip) for (const a of MARKS) el.removeAttribute(a);
     const touched = new Set<string>();
     for (const item of items) {
       item.event = item.el.closest(SELECTORS.event);
@@ -322,7 +361,10 @@ export class Recolorer {
         const prev = this.events.get(id);
         if (!prev || area > prev.area || prev.el === item.el) {
           const chip = w >= CHIP_MIN.width && area >= CHIP_MIN.area ? item.el : null;
-          if (prev?.el && prev.el !== chip) prev.el.removeAttribute(EVENT_ATTR);
+          if (prev?.el && prev.el !== chip) {
+            prev.el.removeAttribute(EVENT_ATTR);
+            prev.el.removeAttribute(CAL_ATTR);
+          }
           const size = chipSize(item.el.offsetHeight);
           this.events.set(id, { key: rgbToHex(item.s.bg), area, el: chip, size });
         }
@@ -356,6 +398,8 @@ export class Recolorer {
       // The value says how tall the chip is, so styles can adapt (Journal's title font).
       if (ev?.el?.isConnected && ev.el.getAttribute(EVENT_ATTR) !== ev.size)
         ev.el.setAttribute(EVENT_ATTR, ev.size);
+      // Pictures: one stylesheet rule per calendar, keyed on this attribute.
+      if (ev) this.markImage(ev);
     }
   }
 
