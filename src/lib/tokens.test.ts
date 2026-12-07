@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { hexToRgb, INK } from './color';
+import { contrastRatio, hexToRgb, INK, rgbToLch } from './color';
 import { GOOGLE_EVENT_COLORS } from './roles';
 import {
   buildRecolorCss,
@@ -112,9 +112,33 @@ describe('colors and CSS', () => {
     expect(tokenColor(makeToken('cbg', c('#039be5')), mapping, roles)).toBe('#2f5d50');
     expect(tokenColor(makeToken('cbg', c('#d50000')), mapping, roles)).toBeNull();
   });
-  it('event text is white or ink, whichever reads better on the new fill', () => {
-    expect(tokenColor(makeToken('ctx', c('#039be5')), mapping, roles)).toBe('#ffffff');
-    expect(tokenColor(makeToken('ctx', c('#039be5')), { '#039be5': '#f6f1e7' }, roles)).toBe(INK);
+  it('event titles are tinted in the fill hue and reach 4.5:1 (Classic: white or ink)', () => {
+    for (const fill of ['#2f5d50', '#f6f1e7', '#e8a0b4']) {
+      const m = { '#039be5': fill };
+      const title = tokenColor(makeToken('ctx', c('#039be5')), m, roles)!;
+      expect(contrastRatio(hexToRgb(title)!, hexToRgb(fill)!)).toBeGreaterThanOrEqual(4.5);
+      expect(['#ffffff', '#000000', INK]).not.toContain(title);
+      const hue = (h: string) => rgbToLch(hexToRgb(h)!).h;
+      expect(Math.abs(((hue(title) - hue(fill) + 540) % 360) - 180)).toBeLessThan(6);
+    }
+    const classic = { textStyle: 'classic' as const };
+    expect(tokenColor(makeToken('ctx', c('#039be5')), mapping, roles, classic)).toBe('#ffffff');
+    expect(
+      tokenColor(makeToken('ctx', c('#039be5')), { '#039be5': '#f6f1e7' }, roles, classic),
+    ).toBe('#000000');
+  });
+  it('dark mode: event fills turn deep and muted, with light tinted titles', () => {
+    const m = { '#039be5': '#e8a0b4' };
+    const fill = tokenColor(makeToken('cbg', c('#039be5')), m, roles, {
+      paper: { r: 32, g: 33, b: 36 },
+    })!;
+    const title = tokenColor(makeToken('ctx', c('#039be5')), m, roles, {
+      paper: { r: 32, g: 33, b: 36 },
+    })!;
+    const L = (h: string) => rgbToLch(hexToRgb(h)!).L;
+    expect(L(fill)).toBeLessThanOrEqual(32.5);
+    expect(L(title)).toBeGreaterThan(80);
+    expect(contrastRatio(hexToRgb(title)!, hexToRgb(fill)!)).toBeGreaterThanOrEqual(4.5);
   });
   it('alpha carries over', () => {
     expect(tokenColor(makeToken('cbg', c('#039be5', 0.5)), mapping, roles)).toBe(
@@ -145,7 +169,9 @@ describe('colors and CSS', () => {
       'data-x',
     );
     expect(css).toContain('[data-x~="cbg-039be5"] { background-color: #2f5d50 !important; }');
-    expect(css).toContain('[data-x~="ctx-039be5"], [data-x~="ctx-039be5"] * { color: #ffffff');
+    expect(css).toMatch(
+      /\[data-x~="ctx-039be5"\], \[data-x~="ctx-039be5"\] \* \{ color: #[0-9a-f]{6}/,
+    );
     expect(css).not.toContain('d50000');
     expect(css).toMatch(
       /\[data-x~="abg-0b57d0"\] \{ background-color: #[0-9a-f]{6} !important; \}/,

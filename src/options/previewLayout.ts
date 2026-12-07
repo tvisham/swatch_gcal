@@ -2,14 +2,29 @@
  * A stand-in Google Calendar layout (1440 × 900) used by the preview, and to estimate auto
  * readability before an open calendar tab reports the real values.
  */
-import { autoBacking, type BackingReadout } from '../lib/backing';
-import { hexToRgb, relativeLuminance } from '../lib/color';
+import {
+  autoBacking,
+  PHOTO_REGIONS,
+  veilColors,
+  veiledBackdrop,
+  type BackingReadout,
+} from '../lib/backing';
+import { hexToRgb, rgbToHex } from '../lib/color';
 import type { Box } from '../lib/cover';
 import type { StoredImage } from '../lib/image';
 import { planPlacement, type PageLayout, type PlacementPlan } from '../lib/placement';
 import type { LumGrid } from '../lib/readability';
 import type { Scheme } from '../lib/surface';
-import { REGIONS, type Background, type Placement, type Region } from '../lib/theme';
+import {
+  mergeBackdrops,
+  paletteSurface,
+  planningText,
+  resolveTextColors,
+  solidBackdrop,
+  textHue,
+  type Backdrop,
+} from '../lib/textColors';
+import { REGIONS, type Background, type Placement, type Region, type Theme } from '../lib/theme';
 
 export const VIEW = { w: 1440, h: 900 } as const;
 const SIDEBAR_W = 256;
@@ -76,11 +91,11 @@ export function pageColorOf(region: Region, scheme: Scheme): string {
   return region === 'topbar' || region === 'sidebar' ? c.frame : c.surface;
 }
 
-/** A region's backing color as drawn ('auto' = the page's own color there). */
-export function backingColorOf(bg: Background, region: Region, scheme: Scheme): string {
-  const c = bg.backing[region].color;
-  return c === 'auto' ? pageColorOf(region, scheme) : c;
-}
+/** Backing as drawn: the auto readout plus each region's veil color and the label color planned for. */
+export type BackingView = Pick<
+  BackingReadout,
+  'blur' | 'opacity' | 'busy' | 'range' | 'pill' | 'backdropsOn'
+> & { veil: Record<Region, string>; text: string };
 
 /** Auto readability on the stand-in layout, until an open calendar tab reports the real values. */
 export function estimateBacking(
@@ -88,9 +103,70 @@ export function estimateBacking(
   image: StoredImage,
   lum: LumGrid,
   scheme: Scheme,
-): BackingReadout {
-  const lums = Object.fromEntries(
-    REGIONS.map((r) => [r, relativeLuminance(hexToRgb(backingColorOf(bg, r, scheme))!)]),
-  ) as Record<Region, number>;
-  return autoBacking(lum, image, bg.focus, previewPlan(bg.placement), PREVIEW_LAYOUT, lums, scheme);
+  theme: Pick<Theme, 'roles' | 'palette' | 'text' | 'labelBackdrops'>,
+): BackingView {
+  const text = planningText(theme, scheme);
+  const veil = veilColors(bg, textHue(theme), text);
+  const auto = autoBacking(
+    lum,
+    image,
+    bg.focus,
+    previewPlan(bg.placement),
+    PREVIEW_LAYOUT,
+    veil,
+    text,
+    theme.labelBackdrops,
+  );
+  return {
+    ...auto,
+    veil: Object.fromEntries(REGIONS.map((r) => [r, rgbToHex(veil[r])])) as Record<Region, string>,
+    text: rgbToHex(text),
+  };
+}
+
+/**
+ * What labels sit on, estimated for the preview: the palette surfaces, and with a photo each
+ * photo region's veiled range (with the pill, when label backdrops are on).
+ */
+export function estimateTextBackdrop(
+  theme: Pick<Theme, 'roles' | 'palette'>,
+  scheme: Scheme,
+  photo: { bg: Background; view: BackingView; shownOpacity: Record<Region, number> } | null,
+): Backdrop {
+  const hue = textHue(theme);
+  const polarity = scheme === 'dark' ? 'dark' : 'light';
+  const list = [
+    solidBackdrop(paletteSurface(hue, polarity, 'panel')),
+    solidBackdrop(paletteSurface(hue, polarity, 'frame')),
+  ];
+  if (photo) {
+    const { bg, view, shownOpacity } = photo;
+    for (const r of PHOTO_REGIONS[bg.placement]) {
+      const veil = hexToRgb(view.veil[r]) ?? list[0].lo;
+      const o = view.backdropsOn ? 1 - (1 - shownOpacity[r]) * (1 - view.pill) : shownOpacity[r];
+      list.push(veiledBackdrop(view.range[r], veil, o));
+    }
+  }
+  return mergeBackdrops(list);
+}
+
+/** Page colors for the preview as the theme paints them: palette surfaces and the text roles. */
+export function previewPage(
+  theme: Pick<Theme, 'roles' | 'palette' | 'text' | 'textStyle'>,
+  scheme: Scheme,
+  bg: Background,
+  view: BackingView,
+  shownOpacity: Record<Region, number>,
+): { surface: string; frame: string; text: string; muted: string; line: string } {
+  const hue = textHue(theme);
+  const polarity = scheme === 'dark' ? 'dark' : 'light';
+  const backdrop = estimateTextBackdrop(theme, scheme, { bg, view, shownOpacity });
+  const tx = resolveTextColors(theme, backdrop);
+  return {
+    surface: rgbToHex(paletteSurface(hue, polarity, 'panel')),
+    frame: rgbToHex(paletteSurface(hue, polarity, 'frame')),
+    text: tx.labels.color,
+    muted: tx.secondary.color,
+    line: tx.lines.color,
+  };
 }

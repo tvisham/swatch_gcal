@@ -11,12 +11,19 @@
  *   bg background  bt/br/bb/bl border top/right/bottom/left  tx text
  *   (ctx: readable text on a recolored event fill; ctc: text in the calendar's color, as on
  *   outlined events, which takes the new calendar color)
+ * Text and lines (Google's neutral greys, sorted into the text roles of textColors.ts; each maps
+ * to a CSS variable on the page root, so one change of role color rewrites nothing per element):
+ *   xhd headings (18 px and up)  xlb labels  xsc secondary (Google's muted grey)
+ *   xic icons (SVG, color and fill)  xai text on an accent fill (Create, today's date)
+ *   lbg a thin line drawn as a fill  lbt/lbr/lbb/lbl line borders
  */
 import type { Mapping } from './assign';
-import { hexToRgb, readableText, rgbToHex, type RGB, type RGBA } from './color';
+import { hexToRgb, rgbToHex, rgbToLch, type RGB, type RGBA } from './color';
 import { eventVars, eventVarsCss } from './eventStyles';
 import { isAccentLike, rehue, type Roles } from './roles';
-import { isSurfaceColor } from './surface';
+import { isSurfaceColor, schemeOf, type Scheme } from './surface';
+import { darkEventFill, eventTitleShade } from './textColors';
+import type { TextSetting, TextStyle } from './theme';
 
 export type TokenKind =
   | 'cbg'
@@ -33,7 +40,17 @@ export type TokenKind =
   | 'abl'
   | 'atx'
   | 'tbg'
-  | 'sbg';
+  | 'sbg'
+  | 'xhd'
+  | 'xlb'
+  | 'xsc'
+  | 'xic'
+  | 'xai'
+  | 'lbg'
+  | 'lbt'
+  | 'lbr'
+  | 'lbb'
+  | 'lbl';
 
 export type Token = {
   name: string;
@@ -61,7 +78,27 @@ const KINDS = new Set<string>([
   'atx',
   'tbg',
   'sbg',
+  'xhd',
+  'xlb',
+  'xsc',
+  'xic',
+  'xai',
+  'lbg',
+  'lbt',
+  'lbr',
+  'lbb',
+  'lbl',
 ]);
+
+/** The CSS variable each text and line token takes its color from. */
+export const TEXT_VAR: Record<string, string> = {
+  xhd: '--swatch-tx-headings',
+  xlb: '--swatch-tx-labels',
+  xsc: '--swatch-tx-secondary',
+  xic: '--swatch-tx-icons',
+  xai: '--swatch-tx-accent-ink',
+  l: '--swatch-tx-lines',
+};
 const PROPERTY: Record<string, string> = {
   bg: 'background-color',
   bt: 'border-top-color',
@@ -103,6 +140,16 @@ export type ColorSample = {
   text: RGBA | null;
   /** At most about 40 × 40 px: checkboxes and dots, not panels or buttons. */
   small: boolean;
+  /** Has its own text (a direct text node), so its color is a text color. */
+  hasText?: boolean;
+  /** Font size in px. */
+  fontSize?: number;
+  /** An SVG icon. */
+  svg?: boolean;
+  /** At most 2 px in one direction: a line. */
+  thin?: boolean;
+  /** Sits on a colorful fill (an accent button, a calendar checkbox): its text is ink on that fill. */
+  onFill?: 'accent' | 'other' | null;
 };
 
 export type SampleContext = {
@@ -112,7 +159,19 @@ export type SampleContext = {
   calendarKeys: ReadonlySet<string>;
   /** The page background color around the calendar (`#rrggbb`), themed with the tint role. */
   frameKey: string | null;
+  /** Light or dark page (Google's muted grey sits on the other side of mid-grey in each). */
+  scheme?: Scheme;
 };
+
+/** Google's neutral greys: text, icons and lines it draws without color. */
+const isNeutral = (c: RGBA) => c.a >= 0.3 && rgbToLch(c).C < 8;
+/** Google's muted grey (#5f6368, #70757a in light mode; #9aa0a6, #c4c7c5 in dark mode). */
+const isMuted = (c: RGB, scheme: Scheme) => {
+  const { L } = rgbToLch(c);
+  return scheme === 'dark' ? L <= 82 : L >= 38;
+};
+/** Text this size and up is a heading (month title, dates). */
+export const HEADING_PX = 18;
 
 /**
  * Tokens for one element.
@@ -148,6 +207,27 @@ export function tokensFor(s: ColorSample, ctx: SampleContext): Token[] {
     else if (accent(b)) out.push(makeToken(`ab${SIDES[i]}` as TokenKind, b));
   });
   if (s.text && accent(s.text)) out.push(makeToken('atx', s.text));
+
+  // Text roles: Google's neutral text, icons and lines.
+  const scheme = ctx.scheme ?? 'light';
+  if (s.text && isNeutral(s.text) && (s.hasText || s.svg)) {
+    if (s.onFill === 'accent') out.push(makeToken('xai', s.text));
+    else if (s.onFill !== 'other') {
+      const kind: TokenKind = s.svg
+        ? 'xic'
+        : (s.fontSize ?? 0) >= HEADING_PX
+          ? 'xhd'
+          : isMuted(s.text, scheme)
+            ? 'xsc'
+            : 'xlb';
+      out.push(makeToken(kind, s.text));
+    }
+  }
+  if (s.thin && s.bg && isNeutral(s.bg) && !isSurfaceColor(s.bg)) out.push(makeToken('lbg', s.bg));
+  s.borders.forEach((b, i) => {
+    if (b && isNeutral(b) && !isSurfaceColor(b) && !out.some((t) => t.kind === `ab${SIDES[i]}`))
+      out.push(makeToken(`lb${SIDES[i]}` as TokenKind, b));
+  });
   return out;
 }
 
@@ -156,14 +236,37 @@ const cssColor = ({ r, g, b }: RGB, alpha: number) =>
     ? `rgb(${Math.round(r)} ${Math.round(g)} ${Math.round(b)} / ${alpha})`
     : rgbToHex({ r, g, b });
 
+/** How event fills and titles are drawn: for a dark page, and in which text style. */
+export type FillOptions = {
+  /** The page's panel color (dark panels: fills go deeper and muted). */
+  paper?: RGB;
+  textStyle?: TextStyle;
+  /** The event-title role setting. */
+  titles?: TextSetting;
+};
+
+/** A calendar's fill color on the page: its palette color, deeper and muted in dark mode. */
+export function calendarFill(hex: string, paper?: RGB): string {
+  return paper && schemeOf(paper) === 'dark' ? darkEventFill(hex) : hex;
+}
+
 /** The new color for a token, or null to leave Google's color (an unassigned calendar). */
-export function tokenColor(t: Token, mapping: Mapping, roles: Roles): string | null {
+export function tokenColor(
+  t: Token,
+  mapping: Mapping,
+  roles: Roles,
+  opts: FillOptions = {},
+): string | null {
   const google = hexToRgb(t.key)!;
+  if (TEXT_VAR[t.kind] || t.kind[0] === 'l') return `var(${TEXT_VAR[t.kind] ?? TEXT_VAR.l})`;
   switch (t.kind[0]) {
     case 'c': {
-      const mapped = mapping[t.key] ? hexToRgb(mapping[t.key]) : null;
-      if (!mapped) return null;
-      return t.kind === 'ctx' ? readableText(mapped) : cssColor(mapped, t.alpha);
+      if (!mapping[t.key]) return null;
+      const fill = calendarFill(mapping[t.key], t.kind === 'ctc' ? undefined : opts.paper);
+      if (t.kind === 'ctx')
+        return eventTitleShade(fill, opts.titles ?? { mode: 'auto' }, opts.textStyle ?? 'tinted')
+          .color;
+      return cssColor(hexToRgb(fill)!, t.alpha);
     }
     case 'a':
       return cssColor(rehue(google, roles.accent, 'accent'), t.alpha);
@@ -185,20 +288,29 @@ export function buildRecolorCss(
   roles: Roles,
   attr: string,
   paper: RGB = { r: 255, g: 255, b: 255 },
+  opts: Omit<FillOptions, 'paper'> = {},
 ): string {
   const rules: string[] = [];
   const varsDone = new Set<string>();
+  const fillOpts = { ...opts, paper };
   for (const t of tokens) {
     const sel = `[${attr}~="${t.name}"]`;
     if (t.kind === 'cbg' && !varsDone.has(t.name)) {
       varsDone.add(t.name);
-      rules.push(`${sel} { ${eventVarsCss(eventVars(mapping[t.key] ?? t.key, paper))}; }`);
+      const fill = mapping[t.key] ? calendarFill(mapping[t.key], paper) : t.key;
+      rules.push(
+        `${sel} { ${eventVarsCss(eventVars(fill, paper, opts.textStyle, opts.titles))}; }`,
+      );
     }
-    const color = tokenColor(t, mapping, roles);
+    const color = tokenColor(t, mapping, roles, fillOpts);
     if (!color) continue;
     if (t.kind === 'ctx') {
       // Text on a recolored event: the chip and everything in it (titles, times, icons).
       rules.push(`${sel}, ${sel} * { color: ${color} !important; }`);
+    } else if (t.kind === 'xic') {
+      rules.push(`${sel} { color: ${color} !important; fill: ${color} !important; }`);
+    } else if (t.kind[0] === 'x') {
+      rules.push(`${sel} { color: ${color} !important; }`);
     } else {
       rules.push(`${sel} { ${PROPERTY[t.kind.slice(1)]}: ${color} !important; }`);
     }

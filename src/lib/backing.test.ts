@@ -1,24 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import {
   autoBacking,
+  autoVeilColor,
   backingBoxes,
+  backingChecks,
+  regionContrast,
+  veilColors,
   photoVisibleBoxes,
   PHOTO_REGIONS,
   regionBoxes,
   shownBacking,
   subtractBox,
 } from './backing';
+import { contrastRatio, hexToRgb, relativeLuminance, rgbToLch } from './color';
 import type { Box } from './cover';
 import { intersectBox, planPlacement, type PageLayout } from './placement';
 import type { LumGrid } from './readability';
-import {
-  backingForAll,
-  DEFAULT_BACKGROUND,
-  PLACEMENTS,
-  REGIONS,
-  type Background,
-  type Region,
-} from './theme';
+import { backingForAll, DEFAULT_BACKGROUND, PLACEMENTS, REGIONS, type Background } from './theme';
 
 // 1000 × 600 page: top bar 60 px, sidebar 200 px, day headers 80 px, time labels 50 px.
 const viewport: Box = { x: 0, y: 0, w: 1000, h: 600 };
@@ -79,7 +77,7 @@ describe('backing follows the placement', () => {
   });
 });
 
-describe('auto opacity per region', () => {
+describe('auto opacity per region (text-aware)', () => {
   // A 100 × 60 luminance map matching the page: dark everywhere, bright under the time grid.
   const W = 100;
   const H = 60;
@@ -90,22 +88,96 @@ describe('auto opacity per region', () => {
       data[y * W + x] = inGrid ? 0.8 : 0.03;
     }
   const lum: LumGrid = { width: W, height: H, data };
-  const white = Object.fromEntries(REGIONS.map((r) => [r, 1])) as Record<Region, number>;
-  const run = (p: (typeof PLACEMENTS)[number]) =>
+  const PINK = '#e8a0b4';
+  const darkText = hexToRgb('#3b1f27')!;
+  const lightText = hexToRgb('#f7e6ea')!;
+  const bgFor = (p: (typeof PLACEMENTS)[number]): Background => ({
+    ...DEFAULT_BACKGROUND,
+    placement: p,
+  });
+  const run = (
+    p: (typeof PLACEMENTS)[number],
+    text = darkText,
+    l: LumGrid = lum,
+    backdrops: 'on' | 'off' | 'auto' = 'off',
+  ) =>
     autoBacking(
-      lum,
+      l,
       { width: 1000, height: 600 },
       [0.5, 0.5],
       planPlacement(p, layout)!,
       layout,
-      white,
-      'light',
+      veilColors(bgFor(p), PINK, text),
+      text,
+      backdrops,
     );
 
-  it('light mode: a dark region needs more backing than a bright one', () => {
+  it('dark text: a dark region needs more (light) veil than a bright one', () => {
     const r = run('page');
     expect(r.opacity.topbar).toBeGreaterThan(0.4);
     expect(r.opacity.grid).toBeLessThan(0.2);
+  });
+  it('light text (dark mode): the bright region needs more (dark) veil', () => {
+    const r = run('page', lightText);
+    expect(r.opacity.grid).toBeGreaterThan(r.opacity.topbar);
+  });
+  it('the chosen veil brings text to 4.5:1 in every photo region', () => {
+    for (const text of [darkText, lightText]) {
+      for (const p of PLACEMENTS) {
+        const r = run(p, text);
+        const veil = veilColors(bgFor(p), PINK, text);
+        for (const region of PHOTO_REGIONS[p])
+          expect(
+            regionContrast(r.range[region], veil[region], r.opacity[region], text),
+            `${p} ${region}`,
+          ).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+  it('Auto never picks a veil that moves toward the text color', () => {
+    // Light text gets a darker veil, dark text a lighter one, so more veil only adds contrast.
+    for (const text of [darkText, lightText, hexToRgb('#ffffff')!, hexToRgb('#202020')!]) {
+      for (const region of REGIONS) {
+        const veil = autoVeilColor(PINK, text, region);
+        const textLight = relativeLuminance(text) > 0.18;
+        if (textLight) expect(relativeLuminance(veil)).toBeLessThan(relativeLuminance(text));
+        else expect(relativeLuminance(veil)).toBeGreaterThan(relativeLuminance(text));
+        // Far enough from the text that a thick veil always rescues it.
+        expect(contrastRatio(veil, text)).toBeGreaterThan(7);
+        // Over a photo on the text's own side, more veil means more contrast.
+        const sameSide = textLight ? { lo: 0.6, hi: 0.85 } : { lo: 0.25, hi: 0.4 };
+        let prev = 0;
+        for (let a = 0; a <= 1.0001; a += 0.05) {
+          const c = regionContrast(sameSide, veil, a, text);
+          expect(c).toBeGreaterThanOrEqual(prev - 1e-9);
+          prev = c;
+        }
+      }
+    }
+  });
+  it('the auto veil is a palette tone, not plain black or white', () => {
+    for (const text of [darkText, lightText]) {
+      const v = autoVeilColor(PINK, text, 'grid');
+      const { C, h } = rgbToLch(v);
+      expect(C).toBeGreaterThan(2);
+      expect(Math.abs(((h - rgbToLch(hexToRgb(PINK)!).h + 540) % 360) - 180)).toBeLessThan(8);
+    }
+  });
+  it('a manual veil on the same side as the text is flagged "Text hard to read"', () => {
+    const bg: Background = {
+      ...bgFor('page'),
+      backingSame: false,
+      backing: {
+        ...backingForAll(DEFAULT_BACKGROUND.backing.grid),
+        grid: { color: '#fff5f8', opacity: 0.6, auto: false },
+      },
+    };
+    const veil = veilColors(bg, PINK, lightText);
+    const r = run('page', lightText);
+    const shown = shownBacking(bg, r);
+    const check = backingChecks(bg, r, shown.opacity, veil, lightText);
+    expect(check.hard).toEqual(['grid']);
+    expect(check.contrast.grid).toBeLessThan(4.5);
   });
   it('regions without visible photo get no backing', () => {
     const r = run('peek');
@@ -113,38 +185,31 @@ describe('auto opacity per region', () => {
     expect(r.opacity.sidebar).toBe(0);
     expect(r.opacity.grid).toBeGreaterThan(0);
   });
+
+  // Busy stripes only in the time grid.
+  const busy = new Float32Array(W * H);
+  for (let y = 0; y < H; y++)
+    for (let x = 0; x < W; x++)
+      busy[y * W + x] = x >= 25 && x < 99 && y >= 14 && y < 59 && x % 2 ? 0.9 : 0.05;
+  const busyLum = { width: W, height: H, data: busy };
+
   it('blur is measured only where the photo is visible', () => {
-    // Busy stripes only in the time grid.
-    const busy = new Float32Array(W * H);
-    for (let y = 0; y < H; y++)
-      for (let x = 0; x < W; x++)
-        busy[y * W + x] = x >= 25 && x < 99 && y >= 14 && y < 59 && x % 2 ? 0.9 : 0.05;
-    const busyLum = { width: W, height: H, data: busy };
-    const blurFor = (p: (typeof PLACEMENTS)[number]) =>
-      autoBacking(
-        busyLum,
-        { width: 1000, height: 600 },
-        [0.5, 0.5],
-        planPlacement(p, layout)!,
-        layout,
-        white,
-        'light',
-      ).blur;
-    expect(blurFor('peek')).toBeGreaterThan(0); // photo only in the busy grid
-    expect(blurFor('frame')).toBe(0); // the busy grid is hidden under the plate
+    expect(run('peek', darkText, busyLum).blur).toBeGreaterThan(0); // photo only in the busy grid
+    expect(run('frame', darkText, busyLum).blur).toBe(0); // the busy grid is hidden under the plate
   });
-  it('a dark backing in dark mode is chosen against light text', () => {
-    const dark = Object.fromEntries(REGIONS.map((r) => [r, 0.01])) as Record<Region, number>;
-    const r = autoBacking(
-      lum,
-      { width: 1000, height: 600 },
-      [0.5, 0.5],
-      planPlacement('page', layout)!,
-      layout,
-      dark,
-      'dark',
-    );
-    expect(r.opacity.grid).toBeGreaterThan(r.opacity.topbar);
+  it('busy regions get a little more veil than calm ones with the same range', () => {
+    const r = run('peek', darkText, busyLum);
+    expect(r.busy.grid).toBeGreaterThan(0.5);
+  });
+  it('label backdrops: pills carry the labels, so the region veil stays lighter', () => {
+    const off = run('peek', darkText, busyLum, 'off');
+    const on = run('peek', darkText, busyLum, 'on');
+    const auto = run('peek', darkText, busyLum, 'auto');
+    expect(on.backdropsOn).toBe(true);
+    expect(auto.backdropsOn).toBe(true); // busy photo
+    expect(run('peek', darkText, lum, 'auto').backdropsOn).toBe(false); // calm photo
+    expect(on.opacity.grid).toBeLessThan(off.opacity.grid);
+    expect(on.pill).toBeGreaterThan(0);
   });
 });
 

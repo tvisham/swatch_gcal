@@ -4,10 +4,16 @@
  */
 import { useState } from 'react';
 import type { Mapping } from '../lib/assign';
-import { sameColorWarning, sharedColorGroups, type StoredEventImage } from '../lib/eventImage';
+import {
+  IMAGE_LAYOUTS,
+  sameColorWarning,
+  sharedColorGroups,
+  type StoredEventImage,
+  type TitleOptions,
+} from '../lib/eventImage';
 import type { RoleKind, Roles } from '../lib/roles';
 import type { CalendarName } from '../lib/storage';
-import type { CalendarImage } from '../lib/theme';
+import type { CalendarImage, EventImageLayout } from '../lib/theme';
 import { CalendarImageEditor } from './CalendarImageEditor';
 
 /** Google's names for its event colors, to label calendars that use them. */
@@ -52,6 +58,9 @@ type Props = {
   onUpload: (key: string, file: File) => void;
   onPickImage: (key: string, imageKey: string, image: StoredEventImage) => void;
   onImageChange: (key: string, patch: Partial<CalendarImage>) => void;
+  /** How picture titles are colored (layout, Event titles role, text style). */
+  titleOptions: Omit<TitleOptions, 'text'>;
+  onImageLayout: (layout: EventImageLayout) => void;
 };
 
 function Choices({
@@ -100,6 +109,8 @@ export function CalendarColorsCard({
   onUpload,
   onPickImage,
   onImageChange,
+  titleOptions,
+  onImageLayout,
 }: Props) {
   const calendars = Object.keys(mapping).sort();
   // Calendars switched to Image that have no picture yet.
@@ -161,6 +172,23 @@ export function CalendarColorsCard({
                 Left: the calendar's color in Google. You can also drag colors from the Swatch
                 button on the calendar page.
               </p>
+              {calendars.some(isImage) && (
+                <div className="backing-row">
+                  <span className="label">Pictures</span>
+                  <div className="segmented" role="group" aria-label="Picture layout">
+                    {IMAGE_LAYOUTS.map((l) => (
+                      <button
+                        key={l.value}
+                        aria-pressed={titleOptions.layout === l.value}
+                        title={l.hint}
+                        onClick={() => onImageLayout(l.value)}
+                      >
+                        {l.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
               {shared.length > 0 && (
                 <ul className="rules warn" role="note">
                   {shared.map((g) => (
@@ -206,6 +234,7 @@ export function CalendarColorsCard({
                       <CalendarImageEditor
                         label={label(key)}
                         tint={mapping[key] ?? key}
+                        titleOptions={titleOptions}
                         value={images[key]}
                         recent={recent}
                         busy={busyKey === key}

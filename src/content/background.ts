@@ -33,11 +33,13 @@ import {
 import {
   autoBacking,
   backingBoxes,
+  PHOTO_REGIONS,
+  regionBoxes,
   shownBacking,
-  type BackingReadout,
+  veilColors,
   type Veil,
 } from '../lib/backing';
-import { WHITE, hexToRgb, parseCssColor, relativeLuminance, type RGB } from '../lib/color';
+import { WHITE, parseCssColor, rgbToHex, type RGB } from '../lib/color';
 import type { Box } from '../lib/cover';
 import type { StoredImage } from '../lib/image';
 import {
@@ -45,33 +47,37 @@ import {
   planPlacement,
   unionBoxes,
   visibleTimeGrid,
+  type PageLayout,
   type PlacementPlan,
 } from '../lib/placement';
 import type { LumGrid } from '../lib/readability';
 import type { AutoReadout } from '../lib/storage';
 import { isSurfaceColor, schemeOf, type Scheme } from '../lib/surface';
-import { REGIONS, type Background, type Placement, type Region } from '../lib/theme';
+import { backingPlanKey, planningText, textHue } from '../lib/textColors';
+import { REGIONS, type Background, type Placement, type Region, type Theme } from '../lib/theme';
 
 const ROOT_ATTR = 'data-swatch-bg';
 /** A page surface we made transparent. */
 const CLEAR_SURFACE = 's';
 /** A container above the cleared area (or the area itself), always transparent. */
 const CLEAR_ANCESTOR = 'a';
-const CSS_VARS = ['--swatch-blur', '--swatch-surface', '--swatch-frame'];
-/** "Auto" backing: the page's own color in each region (frame around, surface inside). */
-const AUTO_BACKING_CSS: Record<Region, string> = {
-  topbar: 'var(--swatch-tint-frame, var(--swatch-frame, #fff))',
-  sidebar: 'var(--swatch-tint-frame, var(--swatch-frame, #fff))',
-  headers: 'var(--swatch-tint-surface, var(--swatch-surface, #fff))',
-  grid: 'var(--swatch-tint-surface, var(--swatch-surface, #fff))',
-};
+const CSS_VARS = ['--swatch-blur', '--swatch-surface', '--swatch-frame', '--swatch-pill'];
+/** On the page root while frosted pills sit behind labels over the photo. */
+export const PILLS_ATTR = 'data-swatch-pills';
 /** Elements thinner than this are lines and dividers, not panels. */
 const MIN_PANEL_SIZE = 3;
 /** Wait for Google to settle before a full rescan. */
 const RESET_DELAY_MS = 300;
 const LOG = '[Swatch]';
 
-export type PaintInput = { bg: Background; imageKey: string; image: StoredImage; lum: LumGrid };
+export type PaintInput = {
+  bg: Background;
+  imageKey: string;
+  image: StoredImage;
+  lum: LumGrid;
+  /** What the veil is planned against: the palette (for its hue) and the label color setting. */
+  theme: Pick<Theme, 'roles' | 'palette' | 'text' | 'labelBackdrops'>;
+};
 
 /** Sets a CSS property only if it changed, to avoid needless style work and mutation records. */
 function setStyle(el: HTMLElement, prop: string, value: string): void {
@@ -161,6 +167,9 @@ function debugEnabled(): boolean {
 /** Where the cleared area is: the calendar area, or the whole page. */
 const clearsPage = (p: Placement) => p === 'page' || p === 'frame';
 
+const inBox = (b: Box, x: number, y: number) =>
+  x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h;
+
 export class BackgroundPainter {
   private input: PaintInput | null = null;
   /** The calendar area. */
@@ -171,8 +180,6 @@ export class BackgroundPainter {
   private scroller: HTMLElement | null = null;
   private mainRadius = '';
   private surface: RGB = WHITE;
-  /** The page color around the calendar area (top bar, sidebar). */
-  private frame: RGB = WHITE;
   private scheme: Scheme = 'light';
   private layer: HTMLDivElement | null = null;
   private photoEl: HTMLDivElement | null = null;
@@ -189,6 +196,9 @@ export class BackgroundPainter {
   private batchFrame = 0;
   private resetTimer = 0;
   private lastAuto = '';
+  /** The page layout and photo-backed boxes last drawn, for "Check readability". */
+  private lastLayout: PageLayout | null = null;
+  private lastVeils: { region: Region; box: Box }[] = [];
   private warnedNoScope = false;
   private warnedNoTimeGrid = false;
   private readonly debug = debugEnabled();
@@ -226,12 +236,27 @@ export class BackgroundPainter {
     this.detach();
     this.unmarkAll();
     this.html.removeAttribute(ROOT_ATTR);
+    this.html.removeAttribute(PILLS_ATTR);
     for (const v of CSS_VARS) this.html.style.removeProperty(v);
     if (this.html.getAttribute('style') === '') this.html.removeAttribute('style');
     for (const id of [LAYER_ID, STYLE_ID, DEBUG_ID]) document.getElementById(id)?.remove();
     this.layer = this.photoEl = this.imageEl = this.plateUnder = this.plateOver = null;
     this.backingsEl = null;
     this.debugEl = null;
+    this.lastLayout = null;
+    this.lastVeils = [];
+  }
+
+  /** The page region at a point (viewport px), or null before the layout is known. */
+  regionAt(x: number, y: number): Region | null {
+    if (!this.lastLayout) return null;
+    const boxes = regionBoxes(this.lastLayout);
+    return REGIONS.find((r) => boxes[r].some((b) => inBox(b, x, y))) ?? null;
+  }
+
+  /** The region whose photo shows at a point, or null where the page is solid. */
+  photoAt(x: number, y: number): Region | null {
+    return this.lastVeils.find((v) => inBox(v.box, x, y))?.region ?? null;
   }
 
   /** Stops watching the page but leaves the DOM as it is (used when this script is orphaned). */
@@ -458,7 +483,6 @@ export class BackgroundPainter {
       this.mainRadius = main ? getComputedStyle(main).borderRadius : '';
       return firstOpaqueBackground(colorSource.parentElement) ?? this.surface;
     });
-    this.frame = frame;
     this.scheme = schemeOf(this.surface);
     setStyle(this.html, '--swatch-surface', cssRgb(this.surface));
     setStyle(this.html, '--swatch-frame', cssRgb(frame));
@@ -546,55 +570,69 @@ export class BackgroundPainter {
 
     const { bg } = input;
     const veils = backingBoxes(plan, layout);
-    let auto: BackingReadout | null = null;
-    if (bg.blurAuto || REGIONS.some((r) => bg.backing[r].auto)) {
-      auto = autoBacking(
-        input.lum,
-        input.image,
-        bg.focus,
-        plan,
-        layout,
-        this.backingLum(bg),
-        this.scheme,
-      );
-      const readout: AutoReadout = {
-        imageKey: input.imageKey,
-        placement: bg.placement,
-        focus: bg.focus,
-        colors: Object.fromEntries(REGIONS.map((r) => [r, bg.backing[r].color])) as Record<
-          Region,
-          string
-        >,
-        blur: auto.blur,
-        opacity: auto.opacity,
-        scheme: this.scheme,
-      };
-      const key = JSON.stringify(readout);
-      if (key !== this.lastAuto) {
-        this.lastAuto = key;
-        this.onAuto(readout);
-      }
-    }
+    this.lastLayout = layout;
+    this.lastVeils = veils;
+    // The veil is planned against the label color actually used, on the far side from it.
+    const text = planningText(input.theme, this.scheme);
+    const veil = veilColors(bg, textHue(input.theme), text);
+    const auto = autoBacking(
+      input.lum,
+      input.image,
+      bg.focus,
+      plan,
+      layout,
+      veil,
+      text,
+      input.theme.labelBackdrops,
+    );
     const shown = shownBacking(bg, auto);
-    this.drawBackings(veils, bg, shown.opacity);
+    const hex = (c: RGB) => rgbToHex(c);
+    const readout: AutoReadout = {
+      imageKey: input.imageKey,
+      placement: bg.placement,
+      focus: bg.focus,
+      colors: Object.fromEntries(REGIONS.map((r) => [r, bg.backing[r].color])) as Record<
+        Region,
+        string
+      >,
+      blur: auto.blur,
+      opacity: auto.opacity,
+      scheme: this.scheme,
+      busy: auto.busy,
+      range: auto.range,
+      pill: auto.pill,
+      backdropsOn: auto.backdropsOn,
+      veil: Object.fromEntries(REGIONS.map((r) => [r, hex(veil[r])])) as Record<Region, string>,
+      shown: shown.opacity,
+      text: hex(text),
+      plan: backingPlanKey(input.theme),
+    };
+    const key = JSON.stringify(readout);
+    if (key !== this.lastAuto) {
+      this.lastAuto = key;
+      this.onAuto(readout);
+    }
+    this.drawBackings(veils, veil, shown.opacity);
     setStyle(this.html, '--swatch-blur', `${shown.blur}px`);
+    // Label backdrops: frosted pills in the veil color of the photo regions.
+    const pillRegion = PHOTO_REGIONS[bg.placement][0];
+    if (auto.backdropsOn && pillRegion) {
+      const c = veil[pillRegion];
+      setStyle(this.html, '--swatch-pill', `rgb(${c.r} ${c.g} ${c.b} / ${auto.pill})`);
+      if (!this.html.hasAttribute(PILLS_ATTR)) this.html.setAttribute(PILLS_ATTR, '');
+    } else {
+      this.html.removeAttribute(PILLS_ATTR);
+      this.html.style.removeProperty('--swatch-pill');
+    }
     return plan;
   }
 
-  /** Luminance of each region's backing color ('auto' = the page's own color there). */
-  private backingLum(bg: Background): Record<Region, number> {
-    const pageColor = (r: Region) =>
-      r === 'topbar' || r === 'sidebar' ? this.frame : this.surface;
-    return Object.fromEntries(
-      REGIONS.map((r) => {
-        const c = bg.backing[r].color;
-        return [r, relativeLuminance((c !== 'auto' && hexToRgb(c)) || pageColor(r))];
-      }),
-    ) as Record<Region, number>;
-  }
-
   /** One absolutely placed box per backing piece, reusing the boxes from last time. */
-  private drawBackings(veils: Veil[], bg: Background, opacity: Record<Region, number>): void {
+  private drawBackings(
+    veils: Veil[],
+    colors: Record<Region, RGB>,
+    opacity: Record<Region, number>,
+  ): void {
     const host = this.backingsEl;
     if (!host) return;
     while (host.children.length < veils.length) host.append(document.createElement('div'));
@@ -603,8 +641,7 @@ export class BackgroundPainter {
       const v = veils[i];
       placeBox(el, v?.box ?? null);
       if (!v) return;
-      const c = bg.backing[v.region].color;
-      setStyle(el, 'background', c === 'auto' ? AUTO_BACKING_CSS[v.region] : c);
+      setStyle(el, 'background', cssRgb(colors[v.region]));
       setStyle(el, 'opacity', String(opacity[v.region]));
     });
   }

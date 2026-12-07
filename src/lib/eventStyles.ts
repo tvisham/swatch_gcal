@@ -13,14 +13,14 @@ import {
   contrastRatio,
   hexToRgb,
   lchToRgb,
-  readableText,
   relativeLuminance,
   rgbToHex,
   rgbToLch,
   toGamut,
   type RGB,
 } from './color';
-import type { EventStyle } from './theme';
+import { eventTitleShade } from './textColors';
+import type { EventStyle, TextSetting, TextStyle } from './theme';
 
 export const EVENT_STYLE_INFO: Record<EventStyle, { label: string; hint: string }> = {
   default: { label: 'Default', hint: "Google's look with your colors" },
@@ -35,13 +35,16 @@ export const STYLE_ATTR = 'data-swatch-style';
 /** Attribute marking an event's main colored fill (the chip itself). */
 export const EVENT_ATTR = 'data-swatch-ev';
 /**
- * How tall an event chip is: `tall` fits two or more lines of title, `short` one line of a
- * large font, `tiny` one small line (month view, 15-minute events).
+ * How tall an event chip is: `tall` (48 px and up, an hour or more in week view), `medium`
+ * (36-48 px: two short lines), `short` one line of a large font (under 45 minutes), `tiny` one
+ * small line (month view, 15-minute events).
  */
-export type ChipSize = 'tall' | 'short' | 'tiny';
-export const CHIP_HEIGHTS = { short: 36, tiny: 22 } as const;
+export type ChipSize = 'tall' | 'medium' | 'short' | 'tiny';
+export const CHIP_HEIGHTS = { tall: 48, short: 36, tiny: 22 } as const;
 export function chipSize(heightPx: number): ChipSize {
-  return heightPx < CHIP_HEIGHTS.tiny ? 'tiny' : heightPx < CHIP_HEIGHTS.short ? 'short' : 'tall';
+  if (heightPx < CHIP_HEIGHTS.tiny) return 'tiny';
+  if (heightPx < CHIP_HEIGHTS.short) return 'short';
+  return heightPx < CHIP_HEIGHTS.tall ? 'medium' : 'tall';
 }
 
 /** Attribute marking today's date marker. */
@@ -88,8 +91,16 @@ const mix = (a: RGB, b: RGB, t: number): RGB => ({
   b: a.b * t + b.b * (1 - t),
 });
 
-/** Colors for one calendar color on a page whose panels are `paper`. */
-export function eventVars(hex: string, paper: RGB): EventVars {
+/**
+ * Colors for one calendar color on a page whose panels are `paper`. Titles on the fill follow the
+ * event-title role (tinted to the calendar's hue by default; black or white only in Classic).
+ */
+export function eventVars(
+  hex: string,
+  paper: RGB,
+  style: TextStyle = 'tinted',
+  titles: TextSetting = { mode: 'auto' },
+): EventVars {
   const c = hexToRgb(hex) ?? { r: 128, g: 128, b: 128 };
   const dark = isDark(paper);
   const tone = dark ? atL(hex, 28, 22) : atL(hex, 91, 24);
@@ -101,12 +112,12 @@ export function eventVars(hex: string, paper: RGB): EventVars {
   const r = Math.round;
   return {
     c: rgbToHex(c),
-    ink: readableText(c),
+    ink: eventTitleShade(rgbToHex(c), titles, style).color,
     tone: rgbToHex(tone),
     toneInk: rgbToHex(toneInk),
     line: rgbToHex(line),
     glass: `rgb(${r(c.r)} ${r(c.g)} ${r(c.b)} / ${GLASS_ALPHA})`,
-    glassInk: readableText(glassOnPaper),
+    glassInk: eventTitleShade(rgbToHex(glassOnPaper), titles, style).color,
   };
 }
 

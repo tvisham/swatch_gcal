@@ -10,7 +10,7 @@ import {
   unpackTheme,
   type SharedTheme,
 } from './themeCode';
-import { DEFAULT_THEME, normalizeTheme, type Theme } from './theme';
+import { autoText, DEFAULT_THEME, normalizeTheme, type Theme } from './theme';
 
 const full: SharedTheme = {
   name: 'Soft Matcha',
@@ -33,7 +33,64 @@ const full: SharedTheme = {
       grid: { color: 'auto', opacity: 0.7, auto: false },
     },
   },
+  text: autoText(),
+  textStyle: 'tinted',
+  labelBackdrops: 'auto',
+  eventImageLayout: 'titlebar',
 };
+
+describe('theme codes: text and accents', () => {
+  const withText: SharedTheme = {
+    ...full,
+    text: {
+      ...autoText(),
+      headings: { mode: 'manual', color: '#2f5d50' },
+      labels: { mode: 'manual', color: '#5a2b38' },
+      accents: { mode: 'manual', color: '#c8553d', keepAnyway: true },
+    },
+    textStyle: 'soft',
+    labelBackdrops: 'on',
+    eventImageLayout: 'overlay',
+  };
+  it('style, backdrops, layout and role colors travel (palette or own colors)', async () => {
+    expect(await decodeTheme(await encodeTheme(withText))).toEqual(withText);
+  });
+  it('every text style, backdrop setting and layout', async () => {
+    for (const textStyle of ['tinted', 'classic', 'high', 'soft'] as const)
+      for (const labelBackdrops of ['auto', 'on', 'off'] as const)
+        for (const eventImageLayout of ['titlebar', 'overlay'] as const) {
+          const t = { ...full, textStyle, labelBackdrops, eventImageLayout };
+          expect(await decodeTheme(await encodeTheme(t))).toEqual(t);
+        }
+  });
+  it('defaults add nothing, so codes from before text settings still read (as Tinted to match)', () => {
+    const plain = packTheme(full);
+    const old = unpackTheme(plain);
+    expect(old.text).toEqual(autoText());
+    expect([old.textStyle, old.labelBackdrops, old.eventImageLayout]).toEqual([
+      'tinted',
+      'auto',
+      'titlebar',
+    ]);
+    // The text section is added only when something differs.
+    expect(packTheme(withText).length).toBeGreaterThan(plain.length);
+  });
+  it('a bad text section rejects the code', () => {
+    const body = Array.from(packTheme(withText)).slice(0, -1);
+    const at = body.lastIndexOf(0x54);
+    const crc = (b: number[]) => {
+      let c = 0;
+      for (const x of b) {
+        c ^= x;
+        for (let i = 0; i < 8; i++) c = c & 0x80 ? ((c << 1) ^ 0x07) & 0xff : (c << 1) & 0xff;
+      }
+      return c;
+    };
+    const bad = [...body];
+    bad[at + 3] = 0x7f; // kept-anyway roles that have no color of their own
+    expect(() => unpackTheme(Uint8Array.from([...bad, crc(bad)]))).toThrow(/text settings/);
+  });
+});
 
 describe('theme codes: round trip', () => {
   it('encode → decode returns the same theme', async () => {
@@ -165,7 +222,13 @@ describe('applying a code', () => {
     const withImages: Theme = {
       ...current,
       calendarImages: {
-        '#039be5': { imageKey: 'img:mine', focus: [0.5, 0.5], overlay: 0.4, text: 'auto' },
+        '#039be5': {
+          imageKey: 'img:mine',
+          focus: [0.5, 0.5],
+          overlay: 0.4,
+          overlayAuto: true,
+          text: 'auto',
+        },
       },
     };
     expect(JSON.stringify(sharedPart(withImages))).not.toContain('img:');
@@ -176,7 +239,13 @@ describe('applying a code', () => {
     const mine: Theme = {
       ...current,
       calendarImages: {
-        '#039be5': { imageKey: 'img:mine', focus: [0.5, 0.5], overlay: 0.4, text: 'auto' },
+        '#039be5': {
+          imageKey: 'img:mine',
+          focus: [0.5, 0.5],
+          overlay: 0.4,
+          overlayAuto: true,
+          text: 'auto',
+        },
       },
     };
     const t = themeFromCode(full, mine, true);

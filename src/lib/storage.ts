@@ -23,6 +23,8 @@ import {
   type SavedTheme,
 } from './library';
 import { isStoredImage, type StoredImage } from './image';
+import type { PhotoRange } from './backing';
+import type { CheckResult } from './readabilityScan';
 import type { Scheme } from './surface';
 import { normalizeTheme, type Placement, type Region, type Theme } from './theme';
 
@@ -33,6 +35,9 @@ export const KEYS = {
   eventImages: 'eventImages',
   calendarNames: 'calendarNames',
   themeIndex: 'themeIndex',
+  textAuto: 'textAuto',
+  checkRequest: 'checkRequest',
+  checkResult: 'checkResult',
 } as const;
 /** Unused event pictures kept for the "recent" list. */
 export const RECENT_EVENT_IMAGES = 6;
@@ -280,18 +285,80 @@ export type AutoReadout = {
   /** Auto backing opacity per region. */
   opacity: Record<Region, number>;
   scheme: Scheme;
+  /** Busyness per region (0 flat, 1 very busy). */
+  busy: Record<Region, number>;
+  /** The photo's darkest and lightest parts per region (sRGB grey, after blur). */
+  range: Record<Region, PhotoRange>;
+  /** Frosted label pill opacity, and whether pills are drawn. */
+  pill: number;
+  backdropsOn: boolean;
+  /** Veil color per region as drawn (Auto resolved to its palette tone). */
+  veil: Record<Region, string>;
+  /** Opacity per region as drawn (manual or auto). */
+  shown: Record<Region, number>;
+  /** The label color the veil was planned against. */
+  text: string;
+  /** What it was planned for (label color setting, label backdrops, hue): see backingPlanKey. */
+  plan: string;
 };
 
 export async function getAutoReadout(): Promise<AutoReadout | null> {
   const r = await chrome.storage.local.get(KEYS.bgAuto);
   const v = r[KEYS.bgAuto] as AutoReadout | undefined;
-  return v && typeof v.imageKey === 'string' && typeof v.opacity === 'object' && v.opacity
+  return v &&
+    typeof v.imageKey === 'string' &&
+    typeof v.opacity === 'object' &&
+    v.opacity &&
+    typeof v.range === 'object' &&
+    v.range
     ? v
     : null;
 }
 
 export async function setAutoReadout(readout: AutoReadout): Promise<void> {
   await chrome.storage.local.set({ [KEYS.bgAuto]: readout });
+}
+
+/** What text sits on in the open calendar (for the Text and accents badges). */
+export type TextReadout = {
+  scheme: Scheme;
+  /** The darkest and lightest colors behind labels, as hex. */
+  backdrop: { lo: string; hi: string };
+  /** Event fills in use (as drawn), for Event titles badges. */
+  fills: string[];
+};
+
+export async function getTextReadout(): Promise<TextReadout | null> {
+  const v = (await chrome.storage.local.get(KEYS.textAuto))[KEYS.textAuto] as
+    TextReadout | undefined;
+  return v && typeof v.backdrop?.lo === 'string' && Array.isArray(v.fills) ? v : null;
+}
+
+export async function setTextReadout(r: TextReadout): Promise<void> {
+  await chrome.storage.local.set({ [KEYS.textAuto]: r });
+}
+
+/** Asks an open calendar tab to check readability (any tab that sees it answers). */
+export async function requestCheck(): Promise<number> {
+  const id = Date.now();
+  await chrome.storage.local.set({ [KEYS.checkRequest]: { id } });
+  return id;
+}
+
+export async function getCheckRequest(): Promise<number | null> {
+  const v = (await chrome.storage.local.get(KEYS.checkRequest))[KEYS.checkRequest] as
+    { id?: unknown } | undefined;
+  return typeof v?.id === 'number' ? v.id : null;
+}
+
+export async function getCheckResult(): Promise<CheckResult | null> {
+  const v = (await chrome.storage.local.get(KEYS.checkResult))[KEYS.checkResult] as
+    CheckResult | undefined;
+  return v && typeof v.id === 'number' && Array.isArray(v.failing) ? v : null;
+}
+
+export async function setCheckResult(r: CheckResult): Promise<void> {
+  await chrome.storage.local.set({ [KEYS.checkResult]: r });
 }
 
 export type StorageChangeKind = {
@@ -302,6 +369,12 @@ export type StorageChangeKind = {
   names: boolean;
   /** My themes changed (a theme saved, renamed, deleted, or another one applied). */
   library: boolean;
+  /** The open tab reported what text sits on. */
+  text: boolean;
+  /** A readability check was asked for. */
+  checkRequest: boolean;
+  /** A readability check finished. */
+  checkResult: boolean;
 };
 
 /** Calls `cb` when the theme, the on/off switch, a stored picture, the auto readout or the calendar names change. Returns an unsubscribe. */
@@ -318,6 +391,9 @@ export function onStorageChange(cb: (kind: StorageChangeKind) => void): () => vo
       names: area === 'local' && keys.includes(KEYS.calendarNames),
       library:
         area === 'local' && keys.some((k) => k === KEYS.themeIndex || k.startsWith(THEME_PREFIX)),
+      text: area === 'local' && keys.includes(KEYS.textAuto),
+      checkRequest: area === 'local' && keys.includes(KEYS.checkRequest),
+      checkResult: area === 'local' && keys.includes(KEYS.checkResult),
     };
     if (Object.values(kind).some(Boolean)) cb(kind);
   };

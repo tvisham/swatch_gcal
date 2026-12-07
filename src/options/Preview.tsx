@@ -4,15 +4,7 @@ import type { Box } from '../lib/cover';
 import type { StoredImage } from '../lib/image';
 import type { Scheme } from '../lib/surface';
 import type { Background, Region } from '../lib/theme';
-import {
-  BOXES,
-  PAGE_COLORS,
-  PREVIEW_LAYOUT,
-  VIEW,
-  backingColorOf,
-  pct,
-  previewPlan,
-} from './previewLayout';
+import { BOXES, PAGE_COLORS, PREVIEW_LAYOUT, VIEW, pct, previewPlan } from './previewLayout';
 
 const DAYS = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
 const DATES = [6, 7, 8, 9, 10, 11, 12];
@@ -43,13 +35,17 @@ type Props = {
   bg: Background;
   image: StoredImage;
   shown: { blur: number; opacity: Record<Region, number> };
+  /** Veil color per region as drawn. */
+  veil: Record<Region, string>;
+  /** Page colors as themed (panels, text, lines); Google's own when not given. */
+  page?: { surface: string; frame: string; text: string; muted: string; line: string };
   scheme: Scheme;
   /** Region to outline (the one being edited). */
   highlight?: Region | null;
 };
 
-export function Preview({ bg, image, shown, scheme, highlight }: Props) {
-  const colors = PAGE_COLORS[scheme];
+export function Preview({ bg, image, shown, veil, page, scheme, highlight }: Props) {
+  const colors = page ?? PAGE_COLORS[scheme];
   // Same plan as the real page: where the photo shows, and the solid plates under / over it.
   const plan = previewPlan(bg.placement);
   const main = BOXES.main;
@@ -87,7 +83,7 @@ export function Preview({ bg, image, shown, scheme, highlight }: Props) {
               className="pv-veil"
               style={{
                 ...pct(v.box),
-                background: backingColorOf(bg, v.region, scheme),
+                background: veil[v.region],
                 opacity: shown.opacity[v.region],
               }}
             />

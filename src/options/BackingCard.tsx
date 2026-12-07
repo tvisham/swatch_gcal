@@ -16,11 +16,36 @@ type Props = {
   region: Region;
   onRegion: (r: Region) => void;
   onEdit: (patch: Partial<Background>) => void;
+  /** Label contrast per region with the backing as drawn; `hard`: manual veils under 4.5:1. */
+  checks: { contrast: Record<Region, number>; hard: Region[] };
+  /** Puts a region's backing (all of them with "Same for all") back to Auto. */
+  onFix: (r: Region) => void;
 };
 
 const pct = (v: number) => `${Math.round(v * 100)}%`;
 
-export function BackingCard({ bg, palette, shown, measured, region, onRegion, onEdit }: Props) {
+function HardBadge({ contrast, onFix }: { contrast: number; onFix: () => void }) {
+  return (
+    <span className="hard-badge" role="alert">
+      Text hard to read ({contrast.toFixed(1)}:1)
+      <button className="link" onClick={onFix}>
+        Fix
+      </button>
+    </span>
+  );
+}
+
+export function BackingCard({
+  bg,
+  palette,
+  shown,
+  measured,
+  region,
+  onRegion,
+  onEdit,
+  checks,
+  onFix,
+}: Props) {
   const visible = PHOTO_REGIONS[bg.placement];
   // With "same for all", edits go to every region; the first visible one stands for them.
   const current: Region = bg.backingSame ? (visible[0] ?? 'grid') : region;
@@ -89,16 +114,33 @@ export function BackingCard({ bg, palette, shown, measured, region, onRegion, on
               >
                 {REGION_LABEL[r]}
                 {on && !bg.backing[r].auto && <i className="manual-dot" title="Manual" />}
+                {on && checks.hard.includes(r) && (
+                  <i
+                    className="hard-dot"
+                    title="Text hard to read"
+                    aria-label="Text hard to read"
+                  />
+                )}
               </button>
             );
           })}
         </div>
       )}
 
+      {checks.hard.includes(current) && (
+        <HardBadge contrast={checks.contrast[current]} onFix={() => onFix(current)} />
+      )}
+      {bg.backingSame && checks.hard.length > 0 && !checks.hard.includes(current) && (
+        <HardBadge
+          contrast={Math.min(...checks.hard.map((r) => checks.contrast[r]))}
+          onFix={() => onFix(checks.hard[0])}
+        />
+      )}
+
       <div className="backing-row">
         <span className="label">Color</span>
         <div className="backing-colors" role="radiogroup" aria-label="Backing color">
-          {colorChoice('auto', "The page's own color")}
+          {colorChoice('auto', 'A tone of your palette, on the far side from the text')}
           {palette.map((hex) => colorChoice(hex, hex, hex))}
           <label
             className={`backing-color custom${custom ? ' is-on' : ''}`}
@@ -133,8 +175,8 @@ export function BackingCard({ bg, palette, shown, measured, region, onRegion, on
       <p className="muted small backing-note">
         {b.auto
           ? measured
-            ? 'Set for 4.5:1 text contrast, measured on your open calendar.'
-            : 'Set for 4.5:1 text contrast (estimated; open Google Calendar to measure).'
+            ? 'Set for 4.5:1 with the text color in use, measured on your open calendar.'
+            : 'Set for 4.5:1 with the text color in use (estimated; open Google Calendar to measure).'
           : 'You set this one.'}
         {!b.auto && (
           <button className="link" onClick={() => setBacking({ auto: true })}>

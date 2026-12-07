@@ -730,6 +730,12 @@ button.link {
   height: 64px;
   align-content: start;
 }
+.sample-chip.medium {
+  height: 40px;
+  padding: 2px 6px;
+  line-height: 16px;
+  white-space: normal;
+}
 .sample-chip.tiny {
   height: 18px;
   padding: 1px 6px;
@@ -825,4 +831,114 @@ button.link {
   flex: 1;
   font: inherit;
   padding: 4px 6px;
+}
+
+/* Readability: "Text hard to read" on a backing, and the Text and accents card. */
+.hard-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #c62828;
+  display: inline-block;
+}
+.hard-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #fdecea;
+  color: #b71c1c;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.tx-badge {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.tx-badge.pass {
+  background: #e6f4ea;
+  color: #1e6b34;
+}
+.tx-badge.fail {
+  background: #fdecea;
+  color: #b71c1c;
+}
+.tx-row .role-row > span:first-child {
+  flex: 1;
+  min-width: 200px;
+}
+.tx-swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  border: 1px solid rgb(0 0 0 / 0.15);
+  display: inline-block;
+  vertical-align: -2px;
+  margin-right: 6px;
+}
+.manual-dot.warn {
+  margin-left: 6px;
+}
+.tx-pick {
+  margin: 4px 0 10px 20px;
+}
+.tx-warn {
+  color: #b71c1c;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+.tx-fix .tx-swatch {
+  margin: 0 3px;
+}
+.choices.compact {
+  grid-template-columns: 1fr 1fr;
+}
+.choices.compact label {
+  padding: 6px 10px;
+}
+.tx-name {
+  display: flex;
+  align-items: center;
+}
+.tx-check {
+  margin-top: 16px;
+}
+.tx-results {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+  display: grid;
+  gap: 6px;
+  max-height: 320px;
+  overflow: auto;
+}
+.tx-results li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 10px;
+  align-items: center;
+}
+.tx-results .tx-sample {
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background-image: repeating-linear-gradient(45deg, rgb(0 0 0 / 0.04) 0 6px, transparent 6px 12px);
+}
+.tx-results .muted {
+  grid-column: 1;
+}
+.tx-results .tx-badge {
+  grid-column: 2;
+  grid-row: 1 / span 2;
 }

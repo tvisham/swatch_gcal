@@ -6,6 +6,26 @@ export const HARMONY_MODES = ['match', 'analogous', 'complementary', 'triadic'] 
 export const MOODS = ['vivid', 'muted', 'pastel', 'dark'] as const;
 export const EVENT_STYLES = ['default', 'pill', 'outline', 'frosted', 'journal'] as const;
 
+/**
+ * Text and accent roles: each kind of text Swatch colors (see textColors.ts).
+ * headings: month title, dates · labels: time labels, mini calendar, calendar list, buttons ·
+ * secondary: muted labels · icons · lines: grid lines, dividers · accents: today marker,
+ * current-time line, buttons, selection · eventTitles: titles on event fills and title bars.
+ */
+export const TEXT_ROLES = [
+  'headings',
+  'labels',
+  'secondary',
+  'icons',
+  'lines',
+  'accents',
+  'eventTitles',
+] as const;
+/** Ready-made text styles: tinted to match (default), black/white, high contrast, softest passing. */
+export const TEXT_STYLES = ['tinted', 'classic', 'high', 'soft'] as const;
+export const LABEL_BACKDROPS = ['auto', 'on', 'off'] as const;
+export const EVENT_IMAGE_LAYOUTS = ['titlebar', 'overlay'] as const;
+
 /** Parts of the page that get their own backing (see backing.ts for where each one is). */
 export const REGIONS = ['topbar', 'sidebar', 'headers', 'grid'] as const;
 
@@ -14,6 +34,16 @@ export type Region = (typeof REGIONS)[number];
 export type HarmonyMode = (typeof HARMONY_MODES)[number];
 export type Mood = (typeof MOODS)[number];
 export type EventStyle = (typeof EVENT_STYLES)[number];
+export type TextRole = (typeof TEXT_ROLES)[number];
+export type TextStyle = (typeof TEXT_STYLES)[number];
+export type LabelBackdrops = (typeof LABEL_BACKDROPS)[number];
+export type EventImageLayout = (typeof EVENT_IMAGE_LAYOUTS)[number];
+
+/**
+ * One text role's color: 'auto' follows the text style; 'manual' uses `color`, but only if it
+ * passes its contrast target or the user chose "Keep anyway".
+ */
+export type TextSetting = { mode: 'auto' | 'manual'; color?: string; keepAnyway?: boolean };
 
 /**
  * A layer between the photo and the page in one region, so text stays readable there.
@@ -49,9 +79,14 @@ export type CalendarImage = {
   imageKey: string;
   /** Point of the picture kept in view, as fractions [x, y]. */
   focus: Focus;
-  /** Opacity of the overlay tinted with the calendar's palette color (0..1). */
+  /** Opacity of the overlay tinted with the calendar's color (0..1), when set by hand. */
   overlay: number;
-  /** Title color: 'auto' picks black or white for contrast; 'dark' and 'light' force one. */
+  /**
+   * The overlay is worked out for 4.5:1 wherever it is shown (light or dark mode, either layout).
+   * Themes from before this setting existed read as automatic.
+   */
+  overlayAuto: boolean;
+  /** Title color: 'auto' matches the theme for contrast; 'dark' and 'light' force black or white. */
   text: 'auto' | 'dark' | 'light';
 };
 
@@ -76,7 +111,17 @@ export type Theme = {
   /** Google's color -> a picture shown in that calendar's events (calendars not listed use color). */
   calendarImages: Record<string, CalendarImage>;
   eventStyle: EventStyle;
+  /** Text and accent colors, per role. */
+  text: Record<TextRole, TextSetting>;
+  textStyle: TextStyle;
+  /** Frosted pills behind labels over the photo ('auto': on for busy photos). */
+  labelBackdrops: LabelBackdrops;
+  /** Event pictures: title on a colored strip at the top, or the whole chip under an overlay. */
+  eventImageLayout: EventImageLayout;
 };
+
+export const autoText = (): Record<TextRole, TextSetting> =>
+  Object.fromEntries(TEXT_ROLES.map((r) => [r, { mode: 'auto' }])) as Record<TextRole, TextSetting>;
 
 export const LIMITS = { blurMax: 20 } as const;
 
@@ -109,6 +154,10 @@ export const DEFAULT_THEME: Theme = {
   calendarColors: {},
   calendarImages: {},
   eventStyle: 'default',
+  text: autoText(),
+  textStyle: 'tinted',
+  labelBackdrops: 'auto',
+  eventImageLayout: 'titlebar',
 };
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
@@ -179,9 +228,20 @@ export function normalizeTheme(raw: unknown): Theme {
         imageKey: v.imageKey,
         focus: [num(f[0], 0, 1, 0.5), num(f[1], 0, 1, 0.5)],
         overlay: num(v.overlay, 0, 1, 0.5),
+        overlayAuto: typeof v.overlayAuto === 'boolean' ? v.overlayAuto : true,
         text: oneOf(v.text, ['auto', 'dark', 'light'] as const, 'auto'),
       };
     }
+  }
+  // Themes from before text roles: every role automatic, "Tinted to match".
+  const textRaw = isObj(raw.text) ? raw.text : {};
+  const text = autoText();
+  for (const r of TEXT_ROLES) {
+    const v = textRaw[r];
+    if (!isObj(v) || v.mode !== 'manual' || typeof v.color !== 'string' || !HEX.test(v.color))
+      continue;
+    text[r] = { mode: 'manual', color: v.color.toLowerCase() };
+    if (v.keepAnyway === true) text[r].keepAnyway = true;
   }
   return {
     name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.slice(0, 60) : d.name,
@@ -218,5 +278,9 @@ export function normalizeTheme(raw: unknown): Theme {
     calendarColors,
     calendarImages,
     eventStyle: oneOf(raw.eventStyle, EVENT_STYLES, d.eventStyle),
+    text,
+    textStyle: oneOf(raw.textStyle, TEXT_STYLES, d.textStyle),
+    labelBackdrops: oneOf(raw.labelBackdrops, LABEL_BACKDROPS, d.labelBackdrops),
+    eventImageLayout: oneOf(raw.eventImageLayout, EVENT_IMAGE_LAYOUTS, d.eventImageLayout),
   };
 }

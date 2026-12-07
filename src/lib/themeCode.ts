@@ -12,6 +12,10 @@
  *   calendar count, then per calendar: Google color (index into Google's 11, or HEX + RGB) and
  *     palette index
  *   name length (bytes, UTF-8), name
+ *   optional text section (left out when everything is at its default; older codes have none):
+ *     'T', text style (2 bits) | label backdrops (2 bits) << 2 | picture layout (1 bit) << 4,
+ *     bit mask of roles with a color of their own, bit mask of those kept anyway, then each such
+ *     color (palette index or HEX + RGB) in role order
  *   CRC-8 of all of the above
  * The bytes are compressed with deflate-raw when that makes them shorter (a flag byte says which)
  * and written as base64url after the `SW1-` prefix.
@@ -21,9 +25,14 @@
  */
 import { GOOGLE_EVENT_COLORS } from './roles';
 import {
+  autoText,
   DEFAULT_BACKGROUND,
   DEFAULT_THEME,
+  EVENT_IMAGE_LAYOUTS,
   EVENT_STYLES,
+  LABEL_BACKDROPS,
+  TEXT_ROLES,
+  TEXT_STYLES,
   HARMONY_MODES,
   LIMITS,
   MOODS,
@@ -31,7 +40,10 @@ import {
   REGIONS,
   type Background,
   type Backing,
+  type EventImageLayout,
+  type LabelBackdrops,
   type Region,
+  type TextStyle,
   type Theme,
 } from './theme';
 
@@ -48,8 +60,20 @@ const HEX = 0xfe;
 /** The parts of a theme a code carries. */
 export type SharedTheme = Pick<
   Theme,
-  'name' | 'palette' | 'harmony' | 'mood' | 'eventStyle' | 'roles' | 'calendarColors'
+  | 'name'
+  | 'palette'
+  | 'harmony'
+  | 'mood'
+  | 'eventStyle'
+  | 'roles'
+  | 'calendarColors'
+  | 'text'
+  | 'textStyle'
+  | 'labelBackdrops'
+  | 'eventImageLayout'
 > & { background: Omit<Background, 'imageKey'> | null };
+
+const TEXT_MARK = 0x54; // 'T'
 
 export class ThemeCodeError extends Error {}
 const fail = (why: string): never => {
@@ -154,6 +178,28 @@ export function packTheme(t: SharedTheme): Uint8Array {
   }
   out.push(name.length, ...name);
 
+  // Text and accents, only when something differs from the defaults.
+  const own = TEXT_ROLES.filter((role) => t.text[role].mode === 'manual' && t.text[role].color);
+  const modes2 =
+    TEXT_STYLES.indexOf(t.textStyle) |
+    (LABEL_BACKDROPS.indexOf(t.labelBackdrops) << 2) |
+    (EVENT_IMAGE_LAYOUTS.indexOf(t.eventImageLayout) << 4);
+  if (own.length || modes2 !== 0) {
+    let mask = 0;
+    let keep = 0;
+    for (const role of own) {
+      mask |= 1 << TEXT_ROLES.indexOf(role);
+      if (t.text[role].keepAnyway) keep |= 1 << TEXT_ROLES.indexOf(role);
+    }
+    out.push(TEXT_MARK, modes2, mask, keep);
+    for (const role of own) {
+      const hex = t.text[role].color!;
+      const i = palette.indexOf(hex);
+      if (i >= 0) out.push(i);
+      else out.push(HEX, ...rgbBytes(hex));
+    }
+  }
+
   const bytes = Uint8Array.from(out);
   return Uint8Array.from([...bytes, crc8(bytes)]);
 }
@@ -245,9 +291,49 @@ export function unpackTheme(all: Uint8Array): SharedTheme {
     name = fail('The code has a broken name.');
   }
   name = name.replace(/\p{Cc}/gu, '').trim() || 'Shared theme'; // no control characters
+
+  const text = autoText();
+  let textStyle: TextStyle = 'tinted';
+  let labelBackdrops: LabelBackdrops = 'auto';
+  let eventImageLayout: EventImageLayout = 'titlebar';
+  if (!r.done) {
+    if (r.byte() !== TEXT_MARK) fail('The code has extra data at the end.');
+    const m2 = r.byte();
+    const style = TEXT_STYLES[m2 & 3];
+    const backdrops = LABEL_BACKDROPS[(m2 >> 2) & 3];
+    const layout = EVENT_IMAGE_LAYOUTS[(m2 >> 4) & 1];
+    if (!style || !backdrops || !layout || m2 & ~0x1f) fail('The code has bad text settings.');
+    [textStyle, labelBackdrops, eventImageLayout] = [style, backdrops, layout];
+    const mask = r.byte();
+    const keep = r.byte();
+    const all = (1 << TEXT_ROLES.length) - 1;
+    if (mask & ~all || keep & ~mask) fail('The code has bad text settings.');
+    TEXT_ROLES.forEach((role, i) => {
+      if (!(mask & (1 << i))) return;
+      const b = r.byte();
+      let color: string;
+      if (b === HEX) color = r.hex();
+      else if (b < n) color = palette[b];
+      else color = fail('The code points at a color it does not have.');
+      text[role] = { mode: 'manual', color, ...(keep & (1 << i) ? { keepAnyway: true } : {}) };
+    });
+  }
   if (!r.done) fail('The code has extra data at the end.');
 
-  return { name, palette, harmony, mood, eventStyle, roles, calendarColors, background };
+  return {
+    name,
+    palette,
+    harmony,
+    mood,
+    eventStyle,
+    roles,
+    calendarColors,
+    background,
+    text,
+    textStyle,
+    labelBackdrops,
+    eventImageLayout,
+  };
 }
 
 // ---- Text ----------------------------------------------------------------------------------
@@ -347,6 +433,10 @@ export function sharedPart(t: Theme): SharedTheme {
     roles: t.roles,
     calendarColors: t.calendarColors,
     background: bg,
+    text: t.text,
+    textStyle: t.textStyle,
+    labelBackdrops: t.labelBackdrops,
+    eventImageLayout: t.eventImageLayout,
   };
 }
 

@@ -6,13 +6,23 @@
  * It never edits Google's styles. It reads each element's colors, tags it with tokens
  * (src/lib/tokens.ts) in `data-swatch-rc`, and writes one stylesheet that maps tokens to colors.
  */
-import { SELECTORS } from './selectors';
+import { NEVER_CLEAR, SELECTORS } from './selectors';
 import { CLEAR_ATTR, RC_ATTR, RC_STYLE_ID, isOwnNode, withOwnStylesOff } from './shared';
 import type { Mapping, SeenColor } from '../lib/assign';
-import { parseCssColor, rgbToHex, type RGB, type RGBA } from '../lib/color';
+import { hexToRgb, parseCssColor, rgbToHex, rgbToLch, type RGB, type RGBA } from '../lib/color';
 import { CAL_ATTR, calAttrValue } from '../lib/eventImage';
 import { accentVars, chipSize, EVENT_ATTR, TODAY_ATTR, type ChipSize } from '../lib/eventStyles';
-import { GOOGLE_EVENT_COLORS, rehue, type Roles } from '../lib/roles';
+import { GOOGLE_EVENT_COLORS, isAccentLike, rehue, type Roles } from '../lib/roles';
+import { schemeOf, type Scheme } from '../lib/surface';
+import {
+  autoShade,
+  mergeBackdrops,
+  resolveTextColors,
+  solidBackdrop,
+  type Backdrop,
+  type ResolvedText,
+} from '../lib/textColors';
+import { TEXT_ROLES, type TextRole, type TextStyle, type Theme } from '../lib/theme';
 import {
   buildRecolorCss,
   calendarKeyOf,
@@ -28,9 +38,29 @@ export type RecolorInput = {
   roles: Roles;
   /** Calendars (Google colors) whose events show a picture: their chips get `data-swatch-cal`. */
   imageCalendars: string[];
+  /** Text and accent role settings. */
+  text: Theme['text'];
+  textStyle: TextStyle;
 };
 
-const MARKS = [RC_ATTR, EVENT_ATTR, TODAY_ATTR, CAL_ATTR];
+/** On small labels (leaf text outside events, pop-ups and controls): where label pills go. */
+export const LABEL_ATTR = 'data-swatch-lbl';
+const MARKS = [RC_ATTR, EVENT_ATTR, TODAY_ATTR, CAL_ATTR, LABEL_ATTR];
+/** Labels taller or wider than this are blocks of text, not labels: no pill. */
+const LABEL_MAX = { w: 400, h: 40 };
+/** Google's main accent fill per scheme (Create button, today's date): text on it is accent ink. */
+const GOOGLE_ACCENT_FILL = { light: '#0b57d0', dark: '#a8c7fa' } as const;
+const TEXT_VARS = [...TEXT_ROLES.map((r) => `--swatch-tx-${kebab(r)}`), '--swatch-tx-accent-ink'];
+function kebab(s: string) {
+  return s.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`);
+}
+
+/** The text-role colors, the backdrop they were picked for, and the page's scheme. */
+export type TextReport = {
+  scheme: Scheme;
+  backdrop: { lo: string; hi: string };
+  roles: Record<TextRole, ResolvedText>;
+};
 
 /** Checkboxes and dots are at most this big (px); anything larger is a panel or button. */
 const SMALL_MAX = 40;
@@ -40,6 +70,19 @@ const TINT_VARS = ['--swatch-tint-frame', '--swatch-tint-surface'];
 const ACCENT_VARS = Object.keys(accentVars('#000000', { r: 255, g: 255, b: 255 }));
 /** An event's fill must be at least this big to be styled as a chip (not a dot in month view). */
 const CHIP_MIN = { width: 24, area: 240 };
+
+/**
+ * Label backdrops: a soft frosted pill behind each small label while the page root carries
+ * `data-swatch-pills` (set by the background painter for busy photos, or when turned on). The pill
+ * grows with a shadow, not padding, so nothing moves.
+ */
+const LABEL_CSS = `html[data-swatch-pills] [${LABEL_ATTR}] {
+  background-color: var(--swatch-pill) !important;
+  box-shadow: 0 0 0 3px var(--swatch-pill) !important;
+  border-radius: 6px !important;
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}`;
 
 const cssRgb = ({ r, g, b }: RGB) => `rgb(${Math.round(r)} ${Math.round(g)} ${Math.round(b)})`;
 
@@ -51,9 +94,36 @@ function firstOpaqueBackground(start: Element | null): RGB | null {
   return null;
 }
 
+/** True if the element has its own text (not only inside children). */
+function hasOwnText(el: Element): boolean {
+  for (const n of el.childNodes) if (n.nodeType === 3 && n.textContent?.trim()) return true;
+  return false;
+}
+
+/**
+ * Whether `el` sits on a colorful fill within a few levels: an accent fill (its text is accent
+ * ink), another color (a calendar checkbox: leave its mark alone), or none.
+ */
+function fillUnder(el: Element): 'accent' | 'other' | null {
+  let cur: Element | null = el;
+  for (let i = 0; cur && i < 4; i++, cur = cur.parentElement) {
+    const tokens = cur.getAttribute(RC_ATTR) ?? '';
+    if (/(^|\s)abg-/.test(tokens)) return 'accent';
+    if (/(^|\s)cbg-/.test(tokens)) return 'other';
+    const c = parseCssColor(getComputedStyle(cur).backgroundColor);
+    if (c && c.a >= 0.5 && rgbToLch(c).C >= 15) return isAccentLike(c) ? 'accent' : 'other';
+  }
+  return null;
+}
+
 /** Reads the colors Swatch cares about from one element. */
-function sample(el: HTMLElement): ColorSample {
+function sample(el: HTMLElement | SVGSVGElement): ColorSample {
   const cs = getComputedStyle(el);
+  const box = el.getBoundingClientRect();
+  const svg = el instanceof SVGSVGElement;
+  const ownText = !svg && hasOwnText(el);
+  // SVG icons are painted with fill (often the inherited text color).
+  const fill = svg ? parseCssColor(cs.fill) : null;
   const border = (width: string, color: string): RGBA | null => {
     if (parseFloat(width) <= 0) return null;
     const c = parseCssColor(color);
@@ -68,8 +138,13 @@ function sample(el: HTMLElement): ColorSample {
       border(cs.borderBottomWidth, cs.borderBottomColor),
       border(cs.borderLeftWidth, cs.borderLeftColor),
     ],
-    text: parseCssColor(cs.color),
-    small: el.offsetWidth <= SMALL_MAX && el.offsetHeight <= SMALL_MAX,
+    text: svg ? (fill && fill.a > 0 ? fill : parseCssColor(cs.color)) : parseCssColor(cs.color),
+    small: box.width <= SMALL_MAX && box.height <= SMALL_MAX,
+    hasText: ownText,
+    fontSize: parseFloat(cs.fontSize) || 0,
+    svg,
+    thin: Math.min(box.width, box.height) <= 2 && Math.max(box.width, box.height) >= 8,
+    onFill: ownText || svg ? fillUnder(el) : null,
   };
 }
 
@@ -123,6 +198,12 @@ export class Recolorer {
   private resetTimer = 0;
   private seenTimer = 0;
   private lastCss = '';
+  private photoBackdrops: Backdrop[] = [];
+  private photoBackdropsKey = 'null';
+  private lastText: TextReport | null = null;
+  private lastTextKey = '';
+  /** Called when what text sits on (or the scheme) changes. */
+  onText: ((r: TextReport) => void) | null = null;
 
   /**
    * @param onSeen called (debounced) with the calendar colors on the page, busiest unknown.
@@ -174,7 +255,9 @@ export class Recolorer {
     this.pendingAttrs.clear();
     this.removeMarks();
     document.getElementById(RC_STYLE_ID)?.remove();
-    for (const v of [...TINT_VARS, ...ACCENT_VARS]) this.html.style.removeProperty(v);
+    for (const v of [...TINT_VARS, ...ACCENT_VARS, ...TEXT_VARS]) this.html.style.removeProperty(v);
+    this.lastText = null;
+    this.lastTextKey = '';
     if (this.html.getAttribute('style') === '') this.html.removeAttribute('style');
     this.style = null;
     this.tokens.clear();
@@ -339,10 +422,10 @@ export class Recolorer {
    *   see-through show their real color); false for incremental updates, which leave those alone.
    */
   private tag(els: Iterable<Element>, full: boolean): void {
-    const items: { el: HTMLElement; event: Element | null; s: ColorSample }[] = [];
-    const strip: HTMLElement[] = [];
+    const items: { el: HTMLElement | SVGSVGElement; event: Element | null; s: ColorSample }[] = [];
+    const strip: Element[] = [];
     for (const el of els) {
-      if (!(el instanceof HTMLElement) || isOwnNode(el)) continue;
+      if (!(el instanceof HTMLElement || el instanceof SVGSVGElement) || isOwnNode(el)) continue;
       if (!full && el.hasAttribute(CLEAR_ATTR)) continue;
       if (MARKS.some((a) => el.hasAttribute(a))) strip.push(el);
       items.push({ el, event: null, s: null as unknown as ColorSample });
@@ -354,7 +437,12 @@ export class Recolorer {
       item.event = item.el.closest(SELECTORS.event);
       item.s = sample(item.el);
       // Each event's calendar color: its biggest colored fill.
-      if (item.event && item.s.bg && isCalendarCandidate(item.s.bg)) {
+      if (
+        item.el instanceof HTMLElement &&
+        item.event &&
+        item.s.bg &&
+        isCalendarCandidate(item.s.bg)
+      ) {
         const id = eventIdOf(item.event);
         const w = item.el.offsetWidth;
         const area = w * item.el.offsetHeight;
@@ -386,11 +474,18 @@ export class Recolorer {
 
     const calendarKeys = this.calendarKeys();
     const frameKey = this.frame ? rgbToHex(this.frame) : null;
+    const scheme = this.scheme;
     for (const { el, event, s } of items) {
-      const tokens = tokensFor(s, { inEvent: event !== null, calendarKeys, frameKey });
+      const tokens = tokensFor(s, { inEvent: event !== null, calendarKeys, frameKey, scheme });
       for (const t of tokens) this.tokens.set(t.name, t);
       if (tokens.length) el.setAttribute(RC_ATTR, tokens.map((t) => t.name).join(' '));
       if (el.matches(SELECTORS.today)) el.setAttribute(TODAY_ATTR, '');
+      // Small labels get a frosted pill when label backdrops are on (see LABEL_CSS).
+      if (s.hasText && !event && tokens.some((t) => t.kind[0] === 'x' && t.kind !== 'xai')) {
+        const r = el.getBoundingClientRect();
+        if (r.height <= LABEL_MAX.h && r.width <= LABEL_MAX.w && !el.closest(NEVER_CLEAR))
+          el.setAttribute(LABEL_ATTR, '');
+      }
     }
     // The event styles draw on each event's chip.
     for (const id of touched) {
@@ -405,12 +500,37 @@ export class Recolorer {
 
   // ---- Output ----------------------------------------------------------------------------
 
+  /** Light or dark page, from Google's own panel color. */
+  get scheme(): Scheme {
+    return this.panel ? schemeOf(this.panel) : 'light';
+  }
+
+  /** What text sits on over the photo, per the background painter (null: no photo). */
+  setPhotoBackdrops(backdrops: Backdrop[] | null): void {
+    const key = JSON.stringify(backdrops);
+    if (key === this.photoBackdropsKey) return;
+    this.photoBackdropsKey = key;
+    this.photoBackdrops = backdrops ?? [];
+    this.writeCss();
+  }
+
+  /** The role colors last written, for the editor (badges, readability check). */
+  get textReport(): TextReport | null {
+    return this.lastText;
+  }
+
   private writeCss(): void {
     const { input, style } = this;
     if (!input || !style) return;
     // The panel color as shown (tinted by the surface role): what event styles draw against.
     const paper = this.panel ? rehue(this.panel, input.roles.surface, 'surface') : undefined;
-    const css = buildRecolorCss(this.tokens.values(), input.mapping, input.roles, RC_ATTR, paper);
+    const css = [
+      buildRecolorCss(this.tokens.values(), input.mapping, input.roles, RC_ATTR, paper, {
+        textStyle: input.textStyle,
+        titles: input.text.eventTitles,
+      }),
+      LABEL_CSS,
+    ].join('\n');
     if (css !== this.lastCss) {
       style.textContent = css;
       this.lastCss = css;
@@ -424,12 +544,57 @@ export class Recolorer {
     };
     setVar('--swatch-tint-frame', this.frame, 'tint');
     setVar('--swatch-tint-surface', this.panel, 'surface');
+    this.writeTextVars(input, paper);
     // For the today marker in the event styles.
     for (const [name, value] of Object.entries(
       accentVars(input.roles.accent, paper ?? { r: 255, g: 255, b: 255 }),
     )) {
       if (this.html.style.getPropertyValue(name) !== value)
         this.html.style.setProperty(name, value);
+    }
+  }
+
+  /**
+   * Text role colors as CSS variables on the page root, picked against everything text sits on:
+   * the themed panels and page color, and (with a photo) each region's veiled photo.
+   */
+  private writeTextVars(input: RecolorInput, paper: RGB | undefined): void {
+    const solid: Backdrop[] = [];
+    if (paper) solid.push(solidBackdrop(paper));
+    if (this.frame) solid.push(solidBackdrop(rehue(this.frame, input.roles.tint, 'tint')));
+    const backdrop = mergeBackdrops([...solid, ...this.photoBackdrops]);
+    const theme = {
+      roles: input.roles,
+      palette: input.palette,
+      text: input.text,
+      textStyle: input.textStyle,
+    };
+    const roles = resolveTextColors(theme, backdrop);
+    const accentFill = rehue(
+      hexToRgb(GOOGLE_ACCENT_FILL[this.scheme])!,
+      input.roles.accent,
+      'accent',
+    );
+    const accentInk = autoShade(
+      rgbToHex(accentFill),
+      solidBackdrop(accentFill),
+      4.5,
+      input.textStyle,
+    );
+    const vars: Record<string, string> = { '--swatch-tx-accent-ink': accentInk.color };
+    for (const r of TEXT_ROLES) vars[`--swatch-tx-${kebab(r)}`] = roles[r].color;
+    for (const [name, value] of Object.entries(vars))
+      if (this.html.style.getPropertyValue(name) !== value)
+        this.html.style.setProperty(name, value);
+    this.lastText = {
+      scheme: this.scheme,
+      backdrop: { lo: rgbToHex(backdrop.lo), hi: rgbToHex(backdrop.hi) },
+      roles,
+    };
+    const key = JSON.stringify([this.lastText.scheme, this.lastText.backdrop]);
+    if (key !== this.lastTextKey) {
+      this.lastTextKey = key;
+      this.onText?.(this.lastText);
     }
   }
 

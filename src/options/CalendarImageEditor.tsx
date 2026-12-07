@@ -2,12 +2,19 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import {
   autoOverlay,
+  chipShowsImage,
   imageLook,
   IMAGE_TEXT_CONTRAST,
+  overlayFor,
+  patchRange,
   TEXT_CHOICES,
+  TITLE_BAR,
   type StoredEventImage,
+  type TitleOptions,
 } from '../lib/eventImage';
+import type { ChipSize } from '../lib/eventStyles';
 import { loadEventImage } from '../lib/storage';
+import { eventTitleShade } from '../lib/textColors';
 import type { CalendarImage } from '../lib/theme';
 import { FocusPicker } from './FocusPicker';
 
@@ -16,6 +23,8 @@ type Props = {
   label: string;
   /** The calendar's palette color: the overlay's tint. */
   tint: string;
+  /** Layout, Event titles role and text style. */
+  titleOptions: Omit<TitleOptions, 'text'>;
   value: CalendarImage | undefined;
   /** Picture keys, newest first. */
   recent: string[];
@@ -56,6 +65,7 @@ const pct = (v: number) => `${Math.round(v * 100)}%`;
 export function CalendarImageEditor({
   label,
   tint,
+  titleOptions,
   value,
   recent,
   busy,
@@ -70,19 +80,31 @@ export function CalendarImageEditor({
   // Looked for and not found (storage was cleared, for example).
   const missing = value ? images.get(value.imageKey) === null : false;
 
-  const look = img && value ? imageLook(img.lum, tint, value.overlay, value.text) : null;
-  const auto = img && value ? autoOverlay(img.lum, tint, value.text) : null;
-  const isAuto = auto !== null && value !== undefined && Math.abs(auto - value.overlay) < 0.005;
+  const layout = titleOptions.layout ?? 'titlebar';
+  const opts: TitleOptions = { ...titleOptions, text: value?.text };
+  // Measured on the part of the picture chips show (the focal point decides the crop).
+  const range = img && value ? patchRange(img, value.focus) : null;
+  const overlay = range && value ? overlayFor(value, range, tint, opts) : 0;
+  const look = range ? imageLook(range, tint, overlay, opts) : null;
+  const auto = range ? autoOverlay(range, tint, opts) : null;
+  const isAuto = value?.overlayAuto ?? true;
+  const solidInk = eventTitleShade(
+    tint,
+    titleOptions.titles ?? { mode: 'auto' },
+    titleOptions.style ?? 'tinted',
+  ).color;
 
-  const chipStyle = (tiny: boolean): CSSProperties => {
+  const chipStyle = (size: ChipSize): CSSProperties => {
     if (!img || !value || !look) return {};
-    if (tiny && !look.tinyShowsImage) return { background: tint, color: look.tinyInk };
-    const veil = `color-mix(in srgb, ${tint} ${Math.round(value.overlay * 100)}%, transparent)`;
+    if (!chipShowsImage(size, layout)) return { background: tint, color: solidInk };
+    const veil = `color-mix(in srgb, ${tint} ${Math.round(overlay * 100)}%, transparent)`;
+    const bar = `linear-gradient(${tint} 0 ${TITLE_BAR}, transparent ${TITLE_BAR}), `;
     return {
-      backgroundImage: `linear-gradient(${veil}, ${veil}), url("${img.dataUrl}")`,
+      backgroundImage: `${layout === 'titlebar' ? bar : ''}linear-gradient(${veil}, ${veil}), url("${img.dataUrl}")`,
       backgroundSize: 'cover',
       backgroundPosition: `${pct(value.focus[0])} ${pct(value.focus[1])}`,
-      color: tiny ? look.tinyInk : look.ink,
+      color: look.ink,
+      textShadow: `0 0 1px ${look.shadow}`,
     };
   };
 
@@ -139,7 +161,7 @@ export function CalendarImageEditor({
           />
           <label className="slider">
             <span>
-              Overlay <output>{pct(value.overlay)}</output>
+              Overlay <output>{pct(overlay)}</output>
               <em className={`mode${isAuto ? '' : ' manual'}`}>{isAuto ? 'Auto' : 'Manual'}</em>
             </span>
             <input
@@ -147,18 +169,21 @@ export function CalendarImageEditor({
               min={0}
               max={1}
               step={0.01}
-              value={value.overlay}
-              onChange={(e) => onChange({ overlay: Number(e.target.value) })}
+              value={overlay}
+              onChange={(e) => onChange({ overlay: Number(e.target.value), overlayAuto: false })}
             />
           </label>
           <p className="muted small backing-note">
             {isAuto
-              ? `Set for ${IMAGE_TEXT_CONTRAST}:1 title contrast.`
+              ? `Set for ${IMAGE_TEXT_CONTRAST}:1 title contrast on the part events show, in light and dark mode.`
               : look.contrast >= IMAGE_TEXT_CONTRAST
                 ? `Titles read at ${look.contrast.toFixed(1)}:1.`
                 : `Titles may be hard to read (${look.contrast.toFixed(1)}:1).`}
             {!isAuto && auto !== null && (
-              <button className="link" onClick={() => onChange({ overlay: auto })}>
+              <button
+                className="link"
+                onClick={() => onChange({ overlay: auto, overlayAuto: true })}
+              >
                 Reset to {IMAGE_TEXT_CONTRAST}:1
               </button>
             )}
@@ -170,14 +195,8 @@ export function CalendarImageEditor({
                 <button
                   key={c.value}
                   aria-pressed={value.text === c.value}
-                  onClick={() =>
-                    // An automatic overlay follows the text color, so titles stay at 4.5:1.
-                    onChange(
-                      isAuto
-                        ? { text: c.value, overlay: autoOverlay(img.lum, tint, c.value) }
-                        : { text: c.value },
-                    )
-                  }
+                  // An automatic overlay follows the text color, so titles stay at 4.5:1.
+                  onClick={() => onChange({ text: c.value })}
                 >
                   {c.label}
                 </button>
@@ -185,20 +204,22 @@ export function CalendarImageEditor({
             </div>
           </div>
           <div className="cal-samples" aria-label="Sample events">
-            <div className="sample-chip tall" style={chipStyle(false)}>
+            <div className="sample-chip tall" style={chipStyle('tall')}>
               <b>Lecture</b>
               <span>10 – 11:30am</span>
             </div>
-            <div className="sample-chip tiny" style={chipStyle(true)}>
+            <div className="sample-chip medium" style={chipStyle('medium')}>
+              <b>Standup</b> 9 – 9:45am
+            </div>
+            <div className="sample-chip tiny" style={chipStyle('tiny')}>
               9am Office hours
             </div>
           </div>
-          {!look.tinyShowsImage && (
-            <p className="muted small">
-              Small events (month view, short events) show the color instead: the picture is too
-              busy for one small line of text.
-            </p>
-          )}
+          <p className="muted small">
+            {layout === 'titlebar'
+              ? 'Events under 45 minutes and month-view chips keep the plain color: there is no room for the title bar.'
+              : 'Events under an hour and month-view chips keep the plain color: one small line over a picture is hard to read.'}
+          </p>
         </>
       )}
     </div>

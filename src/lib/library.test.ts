@@ -31,7 +31,13 @@ const look = (patch: Partial<Theme> = {}): Theme => ({
   roles: { tint: '#e9e4d8', surface: '#ffffff', accent: '#c8553d' },
   calendarColors: { '#039be5': '#2f5d50', '#d50000': '#c8553d' },
   calendarImages: {
-    '#039be5': { imageKey: 'img:cs', focus: [0.3, 0.6], overlay: 0.55, text: 'light' },
+    '#039be5': {
+      imageKey: 'img:cs',
+      focus: [0.3, 0.6],
+      overlay: 0.55,
+      overlayAuto: true,
+      text: 'light',
+    },
   },
   background: {
     ...structuredClone(DEFAULT_BACKGROUND),
@@ -187,7 +193,13 @@ describe('image cleanup', () => {
   const savedA = look({
     background: { ...DEFAULT_BACKGROUND, imageKey: 'bg:a' },
     calendarImages: {
-      '#d50000': { imageKey: 'img:a', focus: [0.5, 0.5], overlay: 0.4, text: 'auto' },
+      '#d50000': {
+        imageKey: 'img:a',
+        focus: [0.5, 0.5],
+        overlay: 0.4,
+        overlayAuto: true,
+        text: 'auto',
+      },
     },
   });
   const deletedB = look({

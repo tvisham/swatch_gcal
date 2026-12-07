@@ -1,10 +1,14 @@
 /** The theme editor page: My themes, background photo (place it, tune readability), colors picked from a picture, and how they land on the calendar. */
 import { useEffect, useRef, useState, type DragEvent } from 'react';
-import { PHOTO_REGIONS, shownBacking } from '../lib/backing';
+import { backingChecks, PHOTO_REGIONS, shownBacking } from '../lib/backing';
+import { hexToRgb, type RGB } from '../lib/color';
+import { backdropFromHex, fixAll } from '../lib/fixAll';
+import type { CheckResult } from '../lib/readabilityScan';
 import { shuffleColors } from '../lib/assign';
 import type { Focus } from '../lib/cover';
 import {
   EVENT_IMAGE_WIDTH,
+  imageGrid,
   lumPercentiles,
   newCalendarImage,
   type StoredEventImage,
@@ -33,8 +37,12 @@ import {
   saveImage,
   setActiveTheme,
   setEnabled,
+  getTextReadout,
+  getCheckResult,
+  requestCheck,
   type AutoReadout,
   type CalendarName,
+  type TextReadout,
 } from '../lib/storage';
 import type { Scheme } from '../lib/surface';
 import {
@@ -53,7 +61,14 @@ import { MyThemesCard } from './MyThemesCard';
 import { pendingUndoThemes, useMyThemes } from './useMyThemes';
 import { PaletteCard, type Extraction } from './PaletteCard';
 import { Preview } from './Preview';
-import { estimateBacking } from './previewLayout';
+import {
+  estimateBacking,
+  estimateTextBackdrop,
+  previewPage,
+  type BackingView,
+} from './previewLayout';
+import { TextCard } from './TextCard';
+import { backingPlanKey, darkEventFill } from '../lib/textColors';
 
 const SAVE_DELAY_MS = 300;
 /** Event pictures can be tall (portrait); they are shrunk to 600 px wide and at most this tall. */
@@ -99,6 +114,13 @@ export function Options() {
   const [imageBusy, setImageBusy] = useState<string | null>(null);
   /** The theme points at a photo that is no longer stored (storage cleared, for example). */
   const [photoMissing, setPhotoMissing] = useState(false);
+  const [textReadout, setTextReadoutState] = useState<TextReadout | null>(null);
+  const [checkResult, setCheckResultState] = useState<CheckResult | null>(null);
+  const [checkWaiting, setCheckWaiting] = useState(false);
+  const [fixed, setFixed] = useState<string[] | null>(null);
+  /** The readability check this page asked for (results of older ones are ignored). */
+  const checkId = useRef(0);
+  const checkTimer = useRef(0);
   const fileInput = useRef<HTMLInputElement>(null);
   /** Set when the user edits; the save effect only writes edited themes. */
   const dirty = useRef(false);
@@ -114,7 +136,11 @@ export function Options() {
       const on = await getEnabled();
       const n = await getCalendarNames();
       const rec = await recentEventImages();
+      const tx = await getTextReadout();
+      const cr = await getCheckResult();
       if (cancelled) return;
+      setTextReadoutState(tx);
+      setCheckResultState(cr);
       setPhotoMissing(Boolean(t.background?.imageKey) && !p);
       setNames(n);
       setRecent(rec);
@@ -122,10 +148,23 @@ export function Options() {
       setEnabledState(on);
       setPhoto(p);
       setReadout(r);
-      if (r) setScheme(r.scheme);
+      // Start in the mode the open calendar is in.
+      const seenScheme = r?.scheme ?? tx?.scheme;
+      if (seenScheme) setScheme(seenScheme);
     })().catch((e) => setError(`Could not load your theme: ${errorText(e)}`));
     const off = onStorageChange((kind) => {
       if (kind.auto) getAutoReadout().then(setReadout, () => {});
+      if (kind.text) getTextReadout().then(setTextReadoutState, () => {});
+      if (kind.checkResult)
+        getCheckResult().then(
+          (r) => {
+            if (!r || r.id < checkId.current) return;
+            clearTimeout(checkTimer.current);
+            setCheckResultState(r);
+            setCheckWaiting(false);
+          },
+          () => {},
+        );
       if (kind.enabled) getEnabled().then(setEnabledState, () => {});
       if (kind.names) getCalendarNames().then(setNames, () => {});
       if (kind.image) recentEventImages().then(setRecent, () => {});
@@ -190,6 +229,27 @@ export function Options() {
     setTheme((t) => (t ? fn(t) : t));
   };
 
+  /** Asks the calendar tab in view to check readability. */
+  const checkReadability = () => {
+    setCheckWaiting(true);
+    clearTimeout(checkTimer.current);
+    requestCheck().then(
+      (id) => {
+        checkId.current = id;
+        checkTimer.current = window.setTimeout(() => {
+          setCheckWaiting(false);
+          setError(
+            'No Google Calendar tab answered. Open one (or switch to it), then check again.',
+          );
+        }, CHECK_TIMEOUT_MS);
+      },
+      (e) => {
+        setCheckWaiting(false);
+        setError(`Could not check: ${errorText(e)}`);
+      },
+    );
+  };
+
   const editBackground = (patch: Partial<Background>) => {
     dirty.current = true;
     setStatus('Saving…');
@@ -209,6 +269,11 @@ export function Options() {
     });
 
   const tintOf = (t: Theme, key: string) => t.calendarColors[key] ?? key;
+  const titleOptionsOf = (t: Theme) => ({
+    layout: t.eventImageLayout,
+    titles: t.text.eventTitles,
+    style: t.textStyle,
+  });
 
   /** Shrinks a picture for one calendar's events, stores it, and sets the overlay for 4.5:1. */
   const uploadEventImage = async (key: string, file: File) => {
@@ -217,9 +282,17 @@ export function Options() {
     setError('');
     try {
       const shrunk = await shrinkImageFile(file, 0.85, EVENT_IMAGE_WIDTH, EVENT_IMAGE_MAX_HEIGHT);
-      const lum = lumPercentiles((await lumGridFromDataUrl(shrunk.dataUrl)).data);
-      const imageKey = await saveEventImage({ ...shrunk, lum, added: Date.now() });
-      setCalendarImage(key, () => newCalendarImage(imageKey, lum, tintOf(theme, key)));
+      const lumGrid = await lumGridFromDataUrl(shrunk.dataUrl);
+      const stored = {
+        ...shrunk,
+        lum: lumPercentiles(lumGrid.data),
+        grid: imageGrid(lumGrid),
+        added: Date.now(),
+      };
+      const imageKey = await saveEventImage(stored);
+      setCalendarImage(key, () =>
+        newCalendarImage(imageKey, stored, tintOf(theme, key), titleOptionsOf(theme)),
+      );
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -369,6 +442,35 @@ export function Options() {
 
   const bg = theme.background;
   const hasPhoto = Boolean(bg && photo && bg.imageKey === photo.key);
+  const backing = bg && photo && hasPhoto ? backingState(bg, photo, theme, scheme, readout) : null;
+  // What text sits on: measured on the open tab when it shows the same mode, else estimated.
+  const measuredText = textReadout && textReadout.scheme === scheme ? textReadout : null;
+  const textBackdrop =
+    backdropFromHex(measuredText?.backdrop) ??
+    estimateTextBackdrop(
+      theme,
+      scheme,
+      backing && bg ? { bg, view: backing.view, shownOpacity: backing.shown.opacity } : null,
+    );
+  const fills =
+    measuredText?.fills ??
+    [...new Set(Object.values(theme.calendarColors).concat(theme.palette.slice(0, 1)))].map((h) =>
+      scheme === 'dark' ? darkEventFill(h) : h,
+    );
+  const fixEverything = () => {
+    const out = fixAll(theme, checkResult, textBackdrop, backing?.checks.hard ?? []);
+    const notes = [...out.changes];
+    if (out.unthemed)
+      notes.push(
+        `${out.unthemed} piece${out.unthemed > 1 ? 's' : ''} of text use Google's own color, which Swatch doesn't theme.`,
+      );
+    setFixed(notes);
+    if (out.changes.length) {
+      editTheme(() => out.theme);
+      // Check again once the calendar has the new colors: before and after.
+      window.setTimeout(checkReadability, RECHECK_DELAY_MS);
+    }
+  };
 
   return (
     <main className="page">
@@ -428,7 +530,8 @@ export function Options() {
           bg={bg}
           photo={photo}
           palette={theme.palette}
-          readout={readout}
+          theme={theme}
+          backing={backing!}
           scheme={scheme}
           busy={busy}
           onScheme={setScheme}
@@ -467,6 +570,24 @@ export function Options() {
         onColorblindCheck={(colorblindCheck) => editTheme((t) => ({ ...t, colorblindCheck }))}
       />
 
+      <TextCard
+        theme={theme}
+        backdrop={textBackdrop}
+        fills={fills}
+        measured={Boolean(measuredText)}
+        backdropsOn={backing ? backing.view.backdropsOn : null}
+        onEdit={editTheme}
+        scheme={scheme}
+        onScheme={setScheme}
+        check={{ result: checkResult, waiting: checkWaiting, fixed }}
+        onCheck={() => {
+          setFixed(null);
+          setError('');
+          checkReadability();
+        }}
+        onFixAll={fixEverything}
+      />
+
       <CalendarColorsCard
         palette={theme.palette}
         roles={effectiveRoles(theme)}
@@ -499,8 +620,12 @@ export function Options() {
         onUseColor={(key) => setCalendarImage(key, () => null)}
         onUpload={(key, file) => void uploadEventImage(key, file)}
         onPickImage={(key, imageKey, image: StoredEventImage) =>
-          setCalendarImage(key, () => newCalendarImage(imageKey, image.lum, tintOf(theme, key)))
+          setCalendarImage(key, () =>
+            newCalendarImage(imageKey, image, tintOf(theme, key), titleOptionsOf(theme)),
+          )
         }
+        titleOptions={titleOptionsOf(theme)}
+        onImageLayout={(layout) => editTheme((t) => ({ ...t, eventImageLayout: layout }))}
         onImageChange={(key, patch) =>
           setCalendarImage(key, (c) => (c ? { ...c, ...patch } : null))
         }
@@ -509,11 +634,51 @@ export function Options() {
   );
 }
 
+const CHECK_TIMEOUT_MS = 10_000;
+const RECHECK_DELAY_MS = 1500;
+
+type BackingState = {
+  /** Auto readability: measured on the open tab if it matches these settings, else estimated. */
+  view: BackingView;
+  measured: boolean;
+  shown: { blur: number; opacity: Record<Region, number> };
+  /** Text contrast per region, and manual veils that leave it under 4.5:1. */
+  checks: { contrast: Record<Region, number>; hard: Region[] };
+};
+
+function backingState(
+  bg: Background,
+  photo: Photo,
+  theme: Theme,
+  scheme: Scheme,
+  readout: AutoReadout | null,
+): BackingState {
+  const measured =
+    readout &&
+    readout.imageKey === photo.key &&
+    readout.placement === bg.placement &&
+    readout.scheme === scheme &&
+    sameFocus(readout.focus, bg.focus) &&
+    REGIONS.every((r) => readout.colors?.[r] === bg.backing[r].color) &&
+    readout.plan === backingPlanKey(theme)
+      ? readout
+      : null;
+  const view = measured ?? estimateBacking(bg, photo.image, photo.lum, scheme, theme);
+  const shown = shownBacking(bg, view);
+  const white = { r: 255, g: 255, b: 255 };
+  const veil = Object.fromEntries(
+    REGIONS.map((r) => [r, hexToRgb(view.veil[r]) ?? white]),
+  ) as Record<Region, RGB>;
+  const checks = backingChecks(bg, view, shown.opacity, veil, hexToRgb(view.text) ?? white);
+  return { view, measured: Boolean(measured), shown, checks };
+}
+
 type EditorProps = {
   bg: Background;
   photo: Photo;
   palette: string[];
-  readout: AutoReadout | null;
+  theme: Theme;
+  backing: BackingState;
   scheme: Scheme;
   busy: boolean;
   onScheme: (s: Scheme) => void;
@@ -527,7 +692,8 @@ function Editor({
   bg,
   photo,
   palette,
-  readout,
+  theme,
+  backing,
   scheme,
   busy,
   onScheme,
@@ -536,18 +702,7 @@ function Editor({
   onRemove,
   onDrop,
 }: EditorProps) {
-  // The values auto readability picked on an open calendar tab, if they match these settings.
-  const measured =
-    readout &&
-    readout.imageKey === photo.key &&
-    readout.placement === bg.placement &&
-    readout.scheme === scheme &&
-    sameFocus(readout.focus, bg.focus) &&
-    REGIONS.every((r) => readout.colors?.[r] === bg.backing[r].color)
-      ? readout
-      : null;
-  const auto = measured ?? estimateBacking(bg, photo.image, photo.lum, scheme);
-  const shown = shownBacking(bg, auto);
+  const { view: auto, measured, shown, checks } = backing;
   // The region being edited when regions are edited one by one; it must have photo to back.
   const [picked, setRegion] = useState<Region>('grid');
   const visible = PHOTO_REGIONS[bg.placement];
@@ -570,6 +725,8 @@ function Editor({
           bg={bg}
           image={photo.image}
           shown={shown}
+          veil={auto.veil}
+          page={previewPage(theme, scheme, bg, auto, shown.opacity)}
           scheme={scheme}
           highlight={bg.backingSame ? null : region}
         />
@@ -622,7 +779,14 @@ function Editor({
           bg={bg}
           palette={palette}
           shown={shown}
-          measured={Boolean(measured)}
+          measured={measured}
+          checks={checks}
+          onFix={(r) => {
+            const next = { ...bg.backing };
+            const targets = bg.backingSame ? REGIONS : [r];
+            for (const k of targets) next[k] = { ...next[k], auto: true, color: 'auto' };
+            onEdit({ backing: next });
+          }}
           region={region}
           onRegion={setRegion}
           onEdit={onEdit}

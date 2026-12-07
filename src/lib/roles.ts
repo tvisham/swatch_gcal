@@ -69,6 +69,13 @@ export function effectiveRoles(theme: Pick<Theme, 'roles' | 'palette'>): Roles {
 
 /** Most chroma a tint or surface may take, so the page stays calm. */
 const NEUTRAL_CHROMA = { tint: 12, surface: 6 } as const;
+/**
+ * Dark mode carries more: a deep tone of the palette (dark rose for a pink photo) instead of a
+ * near-black that looks like a different theme next to a colorful photo.
+ */
+const DARK_CHROMA = { tint: 16, surface: 13 } as const;
+/** Google colors darker than this are dark-mode surfaces. */
+const DARK_L = 30;
 /** Google's strongest UI blue has about this chroma; accents scale relative to it. */
 const GOOGLE_ACCENT_CHROMA = 65;
 
@@ -82,7 +89,7 @@ export function rehue(original: RGB, roleHex: string, kind: RoleKind): RGB {
     // Keep Google's light/strong blues light/strong: scale their chroma by how colorful the accent is.
     C = o.C * Math.min(1.4, role.C / GOOGLE_ACCENT_CHROMA);
   } else {
-    C = Math.min(role.C, NEUTRAL_CHROMA[kind]);
+    C = Math.min(role.C, (L < DARK_L ? DARK_CHROMA : NEUTRAL_CHROMA)[kind]);
     if (L > 98.5) L = 98.5; // pure white cannot carry any tint
   }
   return lchToRgb(toGamut({ L, C, h: role.h }));

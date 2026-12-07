@@ -109,7 +109,13 @@ describe('My themes in storage', () => {
       await loadLibrary(),
       withPhoto('bg:saved', {
         calendarImages: {
-          '#039be5': { imageKey: 'img:saved', focus: [0.5, 0.5], overlay: 0.4, text: 'auto' },
+          '#039be5': {
+            imageKey: 'img:saved',
+            focus: [0.5, 0.5],
+            overlay: 0.4,
+            overlayAuto: true,
+            text: 'auto',
+          },
         },
       }),
       { id: 's', name: 'S', thumb: '', now: 1 },
@@ -127,7 +133,13 @@ describe('My themes in storage', () => {
     store.local['bg:here'] = photo;
     const t = withPhoto('bg:gone', {
       calendarImages: {
-        '#039be5': { imageKey: 'img:gone', focus: [0.5, 0.5], overlay: 0.4, text: 'auto' },
+        '#039be5': {
+          imageKey: 'img:gone',
+          focus: [0.5, 0.5],
+          overlay: 0.4,
+          overlayAuto: true,
+          text: 'auto',
+        },
       },
     });
     expect(await missingImages(t)).toEqual({ photo: true, calendars: ['#039be5'] });
